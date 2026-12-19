@@ -1,0 +1,291 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNullableNumber(val, minVal, maxVal) {
+      return val == null || (val is number && val >= minVal && val <= maxVal);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'contactName', 'city', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('contactName' in data) || isNullableString(data.contactName, 100))
+        && (!('city' in data) || isNullableString(data.city, 100))
+        && (!('notes' in data) || isNullableString(data.notes, 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFarm(data) {
+      return data.keys().hasAll(['ownerId', 'clientId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'clientId', 'name', 'location', 'capacity', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.clientId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('location' in data) || isNullableString(data.location, 120))
+        && (!('capacity' in data) || isNullableNumber(data.capacity, 0, 5000000))
+        && (!('notes' in data) || isNullableString(data.notes, 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFlock(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientId', 'farmId', 'company', 'farmName',
+          'name', 'lineage', 'housedLayers', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'farmId', 'company', 'farmName',
+          'name', 'lineage', 'housedLayers', 'startDate', 'notes',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.clientId)
+        && isValidId(data.farmId)
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 100
+        && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 100
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.lineage in ['BOVANS', 'HY-LINE BROWN', 'LOHMANN BROWN', 'ISA BROWN', 'PERSONALIZADA']
+        && data.housedLayers is number && data.housedLayers >= 1 && data.housedLayers <= 5000000
+        && (!('startDate' in data) || isNullableString(data.startDate, 20))
+        && (!('notes' in data) || isNullableString(data.notes, 500))
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyRecord(data) {
+      return data.keys().hasAll(['ownerId', 'ageWeek', 'dateLabel', 'feedPhase', 'notes', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'ageWeek', 'dateLabel',
+          'mortalityActual', 'mortalityStd',
+          'productionActual', 'productionStd',
+          'eggWeightActual', 'eggWeightStd',
+          'feedIntakeActual', 'feedIntakeStd',
+          'bodyWeightActual', 'bodyWeightStd',
+          'crackedPct', 'fragilePct', 'dirtyPct',
+          'feedPhase', 'notes', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ageWeek is number && data.ageWeek >= 1 && data.ageWeek <= 150
+        && data.dateLabel is string && data.dateLabel.size() <= 40
+        && data.feedPhase is string && data.feedPhase.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && (!('mortalityActual' in data) || isNullableNumber(data.mortalityActual, 0, 100))
+        && (!('mortalityStd' in data) || isNullableNumber(data.mortalityStd, 0, 100))
+        && (!('productionActual' in data) || isNullableNumber(data.productionActual, 0, 100))
+        && (!('productionStd' in data) || isNullableNumber(data.productionStd, 0, 100))
+        && (!('eggWeightActual' in data) || isNullableNumber(data.eggWeightActual, 0, 120))
+        && (!('eggWeightStd' in data) || isNullableNumber(data.eggWeightStd, 0, 120))
+        && (!('feedIntakeActual' in data) || isNullableNumber(data.feedIntakeActual, 0, 300))
+        && (!('feedIntakeStd' in data) || isNullableNumber(data.feedIntakeStd, 0, 300))
+        && (!('bodyWeightActual' in data) || isNullableNumber(data.bodyWeightActual, 0, 6000))
+        && (!('bodyWeightStd' in data) || isNullableNumber(data.bodyWeightStd, 0, 6000))
+        && (!('crackedPct' in data) || isNullableNumber(data.crackedPct, 0, 100))
+        && (!('fragilePct' in data) || isNullableNumber(data.fragilePct, 0, 100))
+        && (!('dirtyPct' in data) || isNullableNumber(data.dirtyPct, 0, 100))
+        && data.updatedAt is timestamp;
+    }
+
+    function ownsClient(clientId) {
+      return isValidId(clientId)
+        && exists(/databases/$(database)/documents/clients/$(clientId))
+        && get(/databases/$(database)/documents/clients/$(clientId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsFarmForClient(farmId, clientId) {
+      return isValidId(farmId)
+        && isValidId(clientId)
+        && exists(/databases/$(database)/documents/farms/$(farmId))
+        && get(/databases/$(database)/documents/farms/$(farmId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/farms/$(farmId)).data.clientId == clientId;
+    }
+
+    function ownsFlock(flockId) {
+      return isValidId(flockId)
+        && exists(/databases/$(database)/documents/flocks/$(flockId))
+        && get(/databases/$(database)/documents/flocks/$(flockId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- /users/{userId} (Strict PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- /clients/{clientId} ---
+    match /clients/{clientId} {
+      allow get: if isSignedIn() && isValidId(clientId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactName', 'city', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(clientId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- /farms/{farmId} ---
+    match /farms/{farmId} {
+      allow get: if isSignedIn() && isValidId(farmId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(farmId)
+        && isValidFarm(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsClient(incoming().clientId);
+      allow update: if isVerifiedUser()
+        && isValidId(farmId)
+        && isValidFarm(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'location', 'capacity', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(farmId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- /flocks/{flockId} ---
+    match /flocks/{flockId} {
+      allow get: if isSignedIn() && isValidId(flockId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(flockId)
+        && isValidFlock(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsClient(incoming().clientId)
+        && ownsFarmForClient(incoming().farmId, incoming().clientId);
+      allow update: if isVerifiedUser()
+        && isValidId(flockId)
+        && isValidFlock(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'active'
+        && incoming().ownerId == existing().ownerId
+        && incoming().clientId == existing().clientId
+        && incoming().farmId == existing().farmId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['company', 'farmName', 'name', 'lineage', 'housedLayers', 'startDate', 'notes', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(flockId)
+        && existing().ownerId == request.auth.uid;
+
+      // --- /flocks/{flockId}/weeks/{weekId} (Master Gate Subcollection) ---
+      match /weeks/{weekId} {
+        allow get: if isSignedIn()
+          && isValidId(flockId)
+          && isValidId(weekId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(flockId)
+          && isValidId(weekId)
+          && isValidWeeklyRecord(incoming())
+          && incoming().updatedAt == request.time
+          && ownsFlock(flockId);
+        allow update: if isVerifiedUser()
+          && isValidId(flockId)
+          && isValidId(weekId)
+          && isValidWeeklyRecord(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().ageWeek == existing().ageWeek
+          && incoming().updatedAt == request.time
+          && ownsFlock(flockId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'dateLabel',
+            'mortalityActual', 'mortalityStd',
+            'productionActual', 'productionStd',
+            'eggWeightActual', 'eggWeightStd',
+            'feedIntakeActual', 'feedIntakeStd',
+            'bodyWeightActual', 'bodyWeightStd',
+            'crackedPct', 'fragilePct', 'dirtyPct',
+            'feedPhase', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(flockId)
+          && isValidId(weekId)
+          && existing().ownerId == request.auth.uid
+          && ownsFlock(flockId);
+      }
+    }
+  }
+}

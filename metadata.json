@@ -1,0 +1,6 @@
+{
+  "name": "AviControl — Producción Avícola",
+  "description": "Sistema ágil de control de producción, parámetros semanales, curvas estándar Bovans y gráficas dinámicas para granjas de gallinas ponedoras.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
