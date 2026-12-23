@@ -38,10 +38,21 @@ onAuthStateChanged(auth, (fbUser) => {
   }
 });
 
+export async function signInWithGoogleBasic(): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  const basicProvider = new GoogleAuthProvider();
+  basicProvider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(auth, basicProvider);
+  return { user: result.user, accessToken: cachedAccessToken };
+}
+
 export async function signInWithGoogleSheets(): Promise<{
   user: User;
   accessToken: string | null;
 }> {
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, googleProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedAccessToken = credential?.accessToken ?? null;
@@ -83,47 +94,86 @@ export async function refreshCurrentUser(): Promise<User | null> {
   return auth.currentUser;
 }
 
-export function mapAuthErrorMessage(err: unknown): {
+export interface MappedAuthError {
+  code: string;
   message: string;
   needsProviderSetup?: boolean;
-} {
+  needsAuthorizedDomain?: boolean;
+  currentHost?: string;
+}
+
+export function mapAuthErrorMessage(err: unknown): MappedAuthError {
   const code =
     err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
 
   switch (code) {
+    case 'auth/unauthorized-domain':
+      return {
+        code,
+        needsAuthorizedDomain: true,
+        currentHost,
+        message: `El dominio "${currentHost || 'actual'}" no está autorizado en Firebase Authentication. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains.`,
+      };
+    case 'auth/popup-blocked':
+      return {
+        code,
+        message:
+          'El navegador bloqueó la ventana emergente de Google. Permite los pop-ups para este sitio e inténtalo nuevamente.',
+      };
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return {
+        code,
+        message: 'Se cerró la ventana de Google antes de completar el inicio de sesión.',
+      };
     case 'auth/operation-not-allowed':
       return {
+        code,
         needsProviderSetup: true,
         message:
-          'El inicio con Correo y Contraseña aún no está activado en Firebase Authentication. Actívalo en Firebase Console → Authentication → Sign-in method → Correo electrónico/contraseña.',
+          'Este método de acceso aún no está activado en Firebase Authentication. Revisa Firebase Console → Authentication → Sign-in method.',
       };
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return {
+        code,
         message:
           'Correo o contraseña incorrectos. Si es la primera vez que entras sin Google, usa la pestaña "Activar acceso".',
       };
     case 'auth/email-already-in-use':
       return {
+        code,
         message:
           'Este correo ya tiene una contraseña registrada. Cambia a "Entrar con correo" o usa "¿Olvidaste tu contraseña?".',
       };
     case 'auth/weak-password':
-      return { message: 'La contraseña debe tener al menos 6 caracteres.' };
+      return { code, message: 'La contraseña debe tener al menos 6 caracteres.' };
     case 'auth/invalid-email':
-      return { message: 'Ingresa un correo electrónico válido.' };
+      return { code, message: 'Ingresa un correo electrónico válido.' };
     case 'auth/too-many-requests':
       return {
+        code,
         message: 'Demasiados intentos seguidos. Espera un par de minutos antes de volver a intentar.',
       };
-    case 'auth/popup-closed-by-user':
-      return { message: 'Se cerró la ventana de inicio de sesión con Google.' };
-    default:
+    case 'auth/network-request-failed':
       return {
-        message:
-          err instanceof Error ? err.message : 'No se pudo completar la autenticación.',
+        code,
+        message: 'Error de red al comunicarse con Google o Firebase. Verifica tu conexión.',
       };
+    case 'auth/account-exists-with-different-credential':
+      return {
+        code,
+        message: 'Este correo ya está registrado con otro método de acceso.',
+      };
+    default: {
+      const rawMsg = err instanceof Error ? err.message : 'No se pudo completar la autenticación.';
+      return {
+        code,
+        message: code ? `${rawMsg} (${code})` : rawMsg,
+      };
+    }
   }
 }
 

@@ -18,7 +18,7 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onGoogleSignIn: () => Promise<boolean>;
+  onGoogleSignIn: (includeSheetsScope?: boolean) => Promise<void>;
   onEmailAuthenticated: () => void;
 }
 
@@ -36,13 +36,21 @@ export function AuthModal({
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string>('');
   const [needsConsoleSetup, setNeedsConsoleSetup] = useState(false);
+  const [needsAuthorizedDomain, setNeedsAuthorizedDomain] = useState(false);
+  const [unauthorizedHost, setUnauthorizedHost] = useState('');
+  const [showBasicGoogleFallback, setShowBasicGoogleFallback] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
+    setErrorCode('');
     setNeedsConsoleSetup(false);
+    setNeedsAuthorizedDomain(false);
+    setUnauthorizedHost('');
+    setShowBasicGoogleFallback(false);
     setInfoMsg(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -53,16 +61,27 @@ export function AuthModal({
 
   if (!isOpen) return null;
 
-  const handleGoogleClick = async () => {
+  const handleGoogleClick = async (includeSheetsScope = true) => {
     setBusy(true);
     setErrorMsg(null);
+    setErrorCode('');
+    setNeedsConsoleSetup(false);
+    setNeedsAuthorizedDomain(false);
+    setUnauthorizedHost('');
     setInfoMsg(null);
     try {
-      await onGoogleSignIn();
+      await onGoogleSignIn(includeSheetsScope);
       onClose();
     } catch (err) {
       const mapped = mapAuthErrorMessage(err);
       setErrorMsg(mapped.message);
+      setErrorCode(mapped.code);
+      setNeedsConsoleSetup(Boolean(mapped.needsProviderSetup));
+      setNeedsAuthorizedDomain(Boolean(mapped.needsAuthorizedDomain));
+      setUnauthorizedHost(mapped.currentHost ?? '');
+      if (includeSheetsScope && !mapped.needsAuthorizedDomain) {
+        setShowBasicGoogleFallback(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -150,11 +169,38 @@ export function AuthModal({
 
         <div className="p-5 space-y-5 max-h-[85vh] overflow-y-auto">
           {errorMsg && (
-            <div className="bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-xl px-3.5 py-2.5 text-xs space-y-1.5">
+            <div className="bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-xl px-3.5 py-2.5 text-xs space-y-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
-                <span>{errorMsg}</span>
+                <div className="space-y-1">
+                  <span>{errorMsg}</span>
+                  {errorCode && (
+                    <p className="text-[10px] font-mono text-[#7F1D1D]">
+                      Código: {errorCode}
+                    </p>
+                  )}
+                </div>
               </div>
+              {needsAuthorizedDomain && (
+                <div className="text-[11px] text-[#7F1D1D] pl-6 space-y-1 leading-relaxed">
+                  <p>
+                    Copia este dominio:{' '}
+                    <strong className="font-mono select-all">{unauthorizedHost}</strong>
+                  </p>
+                  <p>
+                    Agrégalo en{' '}
+                    <a
+                      href="https://console.firebase.google.com/project/agribalance-387hk/authentication/settings"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline font-semibold"
+                    >
+                      Firebase Console → Authentication → Settings → Authorized domains
+                    </a>
+                    .
+                  </p>
+                </div>
+              )}
               {needsConsoleSetup && (
                 <p className="text-[11px] text-[#7F1D1D] pl-6 leading-relaxed">
                   Paso único para el administrador: abre{' '}
@@ -166,8 +212,20 @@ export function AuthModal({
                   >
                     Firebase Console → Sign-in method
                   </a>{' '}
-                  y habilita <strong>Correo electrónico/contraseña</strong>.
+                  y habilita los métodos correspondientes (Google y Correo electrónico/contraseña).
                 </p>
+              )}
+              {showBasicGoogleFallback && (
+                <div className="pl-6 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleGoogleClick(false)}
+                    className="text-[11px] font-semibold text-[#1F6F4A] underline hover:text-[#14211D] cursor-pointer"
+                  >
+                    Intentar entrar solo con Google (sin pedir permiso de Google Sheets)
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -188,7 +246,7 @@ export function AuthModal({
               <GoogleSignInButton
                 label="Continuar con Google"
                 loading={busy}
-                onClick={handleGoogleClick}
+                onClick={() => void handleGoogleClick(true)}
               />
             </div>
             <p className="text-[11px] text-[#76847E]">

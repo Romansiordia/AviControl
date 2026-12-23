@@ -27,8 +27,10 @@ import {
   auth,
   clearSheetsAccessToken,
   getSheetsAccessToken,
+  mapAuthErrorMessage,
   refreshCurrentUser,
   resendVerificationEmail,
+  signInWithGoogleBasic,
   signInWithGoogleSheets,
   signOutGoogle,
 } from './firebase';
@@ -406,6 +408,19 @@ export default function App() {
     [isCloudMode, user, canEditWorkspace, cloudFlocks, cloudClients]
   );
 
+  const handleAuthModalGoogleSignIn = async (includeSheetsScope = true): Promise<void> => {
+    const res = includeSheetsScope
+      ? await signInWithGoogleSheets()
+      : await signInWithGoogleBasic();
+    setUser(res.user);
+    setSheetsToken(res.accessToken);
+    setToast(
+      res.accessToken
+        ? 'Sesión iniciada con Google y Google Sheets.'
+        : 'Sesión iniciada con Google.'
+    );
+  };
+
   const handleGoogleSignIn = async (): Promise<boolean> => {
     try {
       const res = await signInWithGoogleSheets();
@@ -417,8 +432,9 @@ export default function App() {
           : 'Sesión iniciada con Google.'
       );
       return Boolean(res.accessToken);
-    } catch {
-      setToast('No se completó el inicio de sesión.');
+    } catch (err) {
+      const mapped = mapAuthErrorMessage(err);
+      setToast(mapped.message);
       return false;
     }
   };
@@ -1472,7 +1488,7 @@ export default function App() {
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignIn={handleAuthModalGoogleSignIn}
         onEmailAuthenticated={() => {
           setToast('Sesión iniciada correctamente.');
         }}
