@@ -13,6 +13,7 @@ import { buildStandardRecordsForLineage } from '../data/bovansSeed';
 
 interface FlocksViewProps {
   isCloudMode: boolean;
+  canEdit?: boolean;
   clients: ClientRecord[];
   farms: FarmRecord[];
   flocks: Flock[];
@@ -38,6 +39,7 @@ const LINEAGES: LineageType[] = [
 
 export function FlocksView({
   isCloudMode,
+  canEdit = true,
   clients,
   farms,
   flocks,
@@ -143,7 +145,7 @@ export function FlocksView({
           status: 'active',
           createdAt: now,
           updatedAt: now,
-          records: buildStandardRecordsForLineage(lineage),
+          records: buildStandardRecordsForLineage(lineage, startDate || undefined),
         };
         await onCreateFlock(newFlock);
       }
@@ -197,11 +199,11 @@ export function FlocksView({
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#51605A] bg-white border border-[#DFE3DD] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-lg transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Restaurar base Excel
+                Cargar demo completo
               </button>
             ) : (
               <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-[#FEF2F2] border border-[#FECACA] rounded-lg text-xs">
-                <span className="text-[#991B1B]">¿Restaurar datos originales?</span>
+                <span className="text-[#991B1B]">¿Cargar los 3 lotes de demo?</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -223,24 +225,26 @@ export function FlocksView({
             )
           )}
 
-          {needsCloudSetup ? (
-            <button
-              type="button"
-              onClick={onGoToClients}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Crear cliente y granja
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Nuevo lote
-            </button>
+          {canEdit && (
+            needsCloudSetup ? (
+              <button
+                type="button"
+                onClick={onGoToClients}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Crear granja
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={openCreate}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nuevo lote
+              </button>
+            )
           )}
         </div>
       </div>
@@ -455,26 +459,28 @@ export function FlocksView({
                     </p>
                     <h2 className="text-xl font-semibold text-[#14211D] mt-0.5">{flock.name}</h2>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(flock)}
-                      className="p-1.5 text-[#51605A] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-md transition-colors cursor-pointer"
-                      aria-label={`Editar ${flock.name}`}
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    {flocks.length > 1 && confirmDeleteId !== flock.id && (
+                  {canEdit && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(flock.id)}
-                        className="p-1.5 text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer"
-                        aria-label={`Eliminar ${flock.name}`}
+                        onClick={() => openEdit(flock)}
+                        className="p-1.5 text-[#51605A] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-md transition-colors cursor-pointer"
+                        aria-label={`Editar ${flock.name}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Edit2 className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                  </div>
+                      {flocks.length > 1 && confirmDeleteId !== flock.id && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(flock.id)}
+                          className="p-1.5 text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer"
+                          aria-label={`Eliminar ${flock.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {confirmDeleteId === flock.id && (

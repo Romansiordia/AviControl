@@ -27,6 +27,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'romansiordias@gmail.com';
+    }
+
     function isNullableString(val, maxLen) {
       return val == null || (val is string && val.size() <= maxLen);
     }
@@ -35,6 +41,76 @@ service cloud.firestore {
       return val == null || (val is number && val >= minVal && val <= maxVal);
     }
 
+    // --- Membership & Live Grant Verification (Instant Revocation) ---
+    function membershipPath() {
+      return /databases/$(database)/documents/memberships/$(request.auth.uid);
+    }
+
+    function grantMatchesMembership(m, grantData) {
+      return grantData.active == true
+        && m.active == true
+        && grantData.ownerId == m.ownerId
+        && grantData.emailLower == m.emailLower
+        && grantData.role == m.role
+        && grantData.scope == m.scope
+        && grantData.clientId == m.clientId;
+    }
+
+    function isActiveMember() {
+      return isVerifiedUser()
+        && request.auth.token.email != null
+        && exists(membershipPath())
+        && isValidId(get(membershipPath()).data.grantId)
+        && exists(/databases/$(database)/documents/accessGrants/$(get(membershipPath()).data.grantId))
+        && get(membershipPath()).data.emailLower == request.auth.token.email.lower()
+        && grantMatchesMembership(
+          get(membershipPath()).data,
+          get(/databases/$(database)/documents/accessGrants/$(get(membershipPath()).data.grantId)).data
+        );
+    }
+
+    function canReadAllForOwner(ownerId) {
+      return isActiveMember()
+        && get(membershipPath()).data.ownerId == ownerId
+        && get(membershipPath()).data.scope == 'all';
+    }
+
+    function canReadScopedClient(clientId) {
+      return isActiveMember()
+        && get(membershipPath()).data.scope == 'client'
+        && get(membershipPath()).data.clientId == clientId;
+    }
+
+    function canReadClientById(ownerId, clientId) {
+      return isActiveMember()
+        && get(membershipPath()).data.ownerId == ownerId
+        && (
+          get(membershipPath()).data.scope == 'all'
+          || get(membershipPath()).data.clientId == clientId
+        );
+    }
+
+    function canEditClientScoped(ownerId, clientId) {
+      return isActiveMember()
+        && get(membershipPath()).data.ownerId == ownerId
+        && get(membershipPath()).data.role in ['admin', 'editor']
+        && (
+          get(membershipPath()).data.scope == 'all'
+          || get(membershipPath()).data.clientId == clientId
+        );
+    }
+
+    function isWorkspaceAdminForOwner(ownerId) {
+      return isAdmin()
+        || (isVerifiedUser() && ownerId == request.auth.uid)
+        || (
+          isActiveMember()
+          && get(membershipPath()).data.ownerId == ownerId
+          && get(membershipPath()).data.role == 'admin'
+        );
+    }
+
+    // --- Entity Schema Validators ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['userId', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -46,10 +122,58 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccessGrant(data) {
+      return data.keys().hasAll([
+          'ownerId', 'emailLower', 'displayName', 'role', 'scope',
+          'clientId', 'clientName', 'authMode', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'emailLower', 'displayName', 'role', 'scope',
+          'clientId', 'clientName', 'authMode', 'active', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.emailLower is string
+        && data.emailLower.size() >= 3
+        && data.emailLower.size() <= 160
+        && data.emailLower == data.emailLower.lower()
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['admin', 'editor', 'viewer']
+        && data.scope in ['all', 'client']
+        && isValidId(data.clientId)
+        && (data.scope == 'all' ? data.clientId == 'ALL' : data.clientId != 'ALL')
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && data.authMode in ['google', 'email_password', 'any']
+        && data.active is bool
+        && (!('notes' in data) || isNullableString(data.notes, 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserMembership(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'grantId', 'ownerId', 'emailLower',
+          'role', 'scope', 'clientId', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'grantId', 'ownerId', 'emailLower',
+          'role', 'scope', 'clientId', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && isValidId(data.userId)
+        && isValidId(data.grantId)
+        && isValidId(data.ownerId)
+        && data.emailLower is string && data.emailLower.size() >= 3 && data.emailLower.size() <= 160
+        && data.role in ['admin', 'editor', 'viewer']
+        && data.scope in ['all', 'client']
+        && isValidId(data.clientId)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidClient(data) {
       return data.keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'name', 'contactName', 'city', 'notes', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('contactName' in data) || isNullableString(data.contactName, 100))
@@ -62,7 +186,6 @@ service cloud.firestore {
     function isValidFarm(data) {
       return data.keys().hasAll(['ownerId', 'clientId', 'name', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'clientId', 'name', 'location', 'capacity', 'notes', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && isValidId(data.clientId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
@@ -83,7 +206,6 @@ service cloud.firestore {
           'name', 'lineage', 'housedLayers', 'startDate', 'notes',
           'status', 'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && isValidId(data.clientId)
         && isValidId(data.farmId)
@@ -111,7 +233,6 @@ service cloud.firestore {
           'crackedPct', 'fragilePct', 'dirtyPct',
           'feedPhase', 'notes', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.ageWeek is number && data.ageWeek >= 1 && data.ageWeek <= 150
         && data.dateLabel is string && data.dateLabel.size() <= 40
@@ -133,24 +254,45 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function ownsClient(clientId) {
+    // --- Referential Integrity Helpers ---
+    function clientBelongsToOwner(clientId, ownerId) {
       return isValidId(clientId)
+        && isValidId(ownerId)
         && exists(/databases/$(database)/documents/clients/$(clientId))
-        && get(/databases/$(database)/documents/clients/$(clientId)).data.ownerId == request.auth.uid;
+        && get(/databases/$(database)/documents/clients/$(clientId)).data.ownerId == ownerId;
     }
 
-    function ownsFarmForClient(farmId, clientId) {
+    function farmBelongsToClientAndOwner(farmId, clientId, ownerId) {
       return isValidId(farmId)
         && isValidId(clientId)
+        && isValidId(ownerId)
         && exists(/databases/$(database)/documents/farms/$(farmId))
-        && get(/databases/$(database)/documents/farms/$(farmId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/farms/$(farmId)).data.ownerId == ownerId
         && get(/databases/$(database)/documents/farms/$(farmId)).data.clientId == clientId;
     }
 
-    function ownsFlock(flockId) {
+    function canReadFlockById(flockId, rowOwnerId) {
       return isValidId(flockId)
         && exists(/databases/$(database)/documents/flocks/$(flockId))
-        && get(/databases/$(database)/documents/flocks/$(flockId)).data.ownerId == request.auth.uid;
+        && get(/databases/$(database)/documents/flocks/$(flockId)).data.ownerId == rowOwnerId
+        && canReadClientById(
+          rowOwnerId,
+          get(/databases/$(database)/documents/flocks/$(flockId)).data.clientId
+        );
+    }
+
+    function canEditFlockById(flockId, rowOwnerId) {
+      return isValidId(flockId)
+        && exists(/databases/$(database)/documents/flocks/$(flockId))
+        && get(/databases/$(database)/documents/flocks/$(flockId)).data.ownerId == rowOwnerId
+        && (
+          isAdmin()
+          || rowOwnerId == request.auth.uid
+          || canEditClientScoped(
+            rowOwnerId,
+            get(/databases/$(database)/documents/flocks/$(flockId)).data.clientId
+          )
+        );
     }
 
     // --- /users/{userId} (Strict PII Isolation) ---
@@ -174,42 +316,149 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // --- /accessGrants/{grantId} (Owner-Managed Access Control) ---
+    match /accessGrants/{grantId} {
+      allow get: if isValidId(grantId) && (
+        isAdmin()
+        || (
+          isVerifiedUser()
+          && request.auth.token.email != null
+          && existing().emailLower == request.auth.token.email.lower()
+        )
+      );
+      allow list: if isAdmin()
+        || (
+          isVerifiedUser()
+          && request.auth.token.email != null
+          && existing().emailLower == request.auth.token.email.lower()
+        );
+      allow create: if isAdmin()
+        && isValidId(grantId)
+        && isValidAccessGrant(incoming())
+        && incoming().ownerId == request.auth.uid
+        && (incoming().scope == 'all' || clientBelongsToOwner(incoming().clientId, incoming().ownerId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(grantId)
+        && isValidAccessGrant(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (incoming().scope == 'all' || clientBelongsToOwner(incoming().clientId, incoming().ownerId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'emailLower', 'displayName', 'role', 'scope',
+          'clientId', 'clientName', 'authMode', 'active', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin()
+        && isValidId(grantId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- /memberships/{userId} (UID-Indexed Verified Claim Bound 1:1 to Grant) ---
+    match /memberships/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && userId == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isValidUserMembership(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && userId == request.auth.uid
+            && request.auth.token.email != null
+            && incoming().emailLower == request.auth.token.email.lower()
+            && exists(/databases/$(database)/documents/accessGrants/$(incoming().grantId))
+            && grantMatchesMembership(
+              incoming(),
+              get(/databases/$(database)/documents/accessGrants/$(incoming().grantId)).data
+            )
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidUserMembership(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && userId == request.auth.uid
+            && request.auth.token.email != null
+            && incoming().emailLower == request.auth.token.email.lower()
+            && exists(/databases/$(database)/documents/accessGrants/$(incoming().grantId))
+            && grantMatchesMembership(
+              incoming(),
+              get(/databases/$(database)/documents/accessGrants/$(incoming().grantId)).data
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
     // --- /clients/{clientId} ---
     match /clients/{clientId} {
-      allow get: if isSignedIn() && isValidId(clientId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(clientId) && (
+        isAdmin()
+        || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+        || canReadClientById(existing().ownerId, clientId)
+      );
+      allow list: if isAdmin()
+        || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+        || canReadAllForOwner(existing().ownerId);
       allow create: if isVerifiedUser()
         && isValidId(clientId)
         && isValidClient(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidId(clientId)
         && isValidClient(incoming())
-        && existing().ownerId == request.auth.uid
+        && isWorkspaceAdminForOwner(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactName', 'city', 'notes', 'updatedAt']);
       allow delete: if isVerifiedUser()
         && isValidId(clientId)
-        && existing().ownerId == request.auth.uid;
+        && isWorkspaceAdminForOwner(existing().ownerId);
     }
 
     // --- /farms/{farmId} ---
     match /farms/{farmId} {
-      allow get: if isSignedIn() && isValidId(farmId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(farmId) && (
+        isAdmin()
+        || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+        || canReadClientById(existing().ownerId, existing().clientId)
+      );
+      allow list: if isAdmin()
+        || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+        || canReadAllForOwner(existing().ownerId)
+        || canReadScopedClient(existing().clientId);
       allow create: if isVerifiedUser()
         && isValidId(farmId)
         && isValidFarm(incoming())
+        && (
+          isAdmin()
+          || incoming().ownerId == request.auth.uid
+          || canEditClientScoped(incoming().ownerId, incoming().clientId)
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && ownsClient(incoming().clientId);
+        && clientBelongsToOwner(incoming().clientId, incoming().ownerId);
       allow update: if isVerifiedUser()
         && isValidId(farmId)
         && isValidFarm(incoming())
-        && existing().ownerId == request.auth.uid
+        && (
+          isAdmin()
+          || existing().ownerId == request.auth.uid
+          || canEditClientScoped(existing().ownerId, existing().clientId)
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().clientId == existing().clientId
         && incoming().createdAt == existing().createdAt
@@ -217,59 +466,85 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'location', 'capacity', 'notes', 'updatedAt']);
       allow delete: if isVerifiedUser()
         && isValidId(farmId)
-        && existing().ownerId == request.auth.uid;
+        && (
+          isAdmin()
+          || existing().ownerId == request.auth.uid
+          || canEditClientScoped(existing().ownerId, existing().clientId)
+        );
     }
 
     // --- /flocks/{flockId} ---
     match /flocks/{flockId} {
-      allow get: if isSignedIn() && isValidId(flockId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(flockId) && (
+        isAdmin()
+        || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+        || canReadClientById(existing().ownerId, existing().clientId)
+      );
+      allow list: if isAdmin()
+        || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+        || canReadAllForOwner(existing().ownerId)
+        || canReadScopedClient(existing().clientId);
       allow create: if isVerifiedUser()
         && isValidId(flockId)
         && isValidFlock(incoming())
+        && (
+          isAdmin()
+          || incoming().ownerId == request.auth.uid
+          || canEditClientScoped(incoming().ownerId, incoming().clientId)
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && ownsClient(incoming().clientId)
-        && ownsFarmForClient(incoming().farmId, incoming().clientId);
+        && clientBelongsToOwner(incoming().clientId, incoming().ownerId)
+        && farmBelongsToClientAndOwner(incoming().farmId, incoming().clientId, incoming().ownerId);
       allow update: if isVerifiedUser()
         && isValidId(flockId)
         && isValidFlock(incoming())
-        && existing().ownerId == request.auth.uid
+        && (
+          isAdmin()
+          || existing().ownerId == request.auth.uid
+          || canEditClientScoped(existing().ownerId, existing().clientId)
+        )
         && existing().status == 'active'
         && incoming().ownerId == existing().ownerId
         && incoming().clientId == existing().clientId
         && incoming().farmId == existing().farmId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['company', 'farmName', 'name', 'lineage', 'housedLayers', 'startDate', 'notes', 'status', 'updatedAt'])
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'company', 'farmName', 'name', 'lineage', 'housedLayers', 'startDate', 'notes', 'status', 'updatedAt'
+        ]);
       allow delete: if isVerifiedUser()
         && isValidId(flockId)
-        && existing().ownerId == request.auth.uid;
+        && (
+          isAdmin()
+          || existing().ownerId == request.auth.uid
+          || canEditClientScoped(existing().ownerId, existing().clientId)
+        );
 
       // --- /flocks/{flockId}/weeks/{weekId} (Master Gate Subcollection) ---
       match /weeks/{weekId} {
-        allow get: if isSignedIn()
-          && isValidId(flockId)
-          && isValidId(weekId)
-          && existing().ownerId == request.auth.uid;
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(flockId) && isValidId(weekId) && (
+          isAdmin()
+          || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+          || canReadFlockById(flockId, existing().ownerId)
+        );
+        allow list: if isAdmin()
+          || (isVerifiedUser() && existing().ownerId == request.auth.uid)
+          || canReadFlockById(flockId, existing().ownerId);
         allow create: if isVerifiedUser()
           && isValidId(flockId)
           && isValidId(weekId)
           && isValidWeeklyRecord(incoming())
           && incoming().updatedAt == request.time
-          && ownsFlock(flockId);
+          && canEditFlockById(flockId, incoming().ownerId);
         allow update: if isVerifiedUser()
           && isValidId(flockId)
           && isValidId(weekId)
           && isValidWeeklyRecord(incoming())
-          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().ageWeek == existing().ageWeek
           && incoming().updatedAt == request.time
-          && ownsFlock(flockId)
+          && canEditFlockById(flockId, existing().ownerId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'dateLabel',
             'mortalityActual', 'mortalityStd',
@@ -283,8 +558,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(flockId)
           && isValidId(weekId)
-          && existing().ownerId == request.auth.uid
-          && ownsFlock(flockId);
+          && canEditFlockById(flockId, existing().ownerId);
       }
     }
   }

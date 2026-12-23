@@ -1,15 +1,20 @@
 import { useMemo, useRef, useState } from 'react';
-import { Download, Edit3, Plus, Search, Upload } from 'lucide-react';
+import { Download, Edit3, FileSpreadsheet, Plus, Search, Upload } from 'lucide-react';
 import { ComputedWeeklyRecord, Flock, WeeklyRecord } from '../types/farm';
 import { formatNumber } from '../utils/calculations';
 import { exportFlockToCsv, importRecordsFromCsvText } from '../utils/csv';
+import { formatWeekDateRange, resolveWeekStartIso } from '../utils/dates';
 
 interface RegistryViewProps {
   flock: Flock;
   records: ComputedWeeklyRecord[];
+  canEdit?: boolean;
+  linkedSheetTitle?: string;
+  hasPendingSheetSync?: boolean;
   onUpdateRecord: (record: WeeklyRecord) => void;
   onBulkReplaceRecords: (records: WeeklyRecord[], summary: string) => void;
   onOpenEntryModal: (week: number) => void;
+  onOpenGoogleSheets: () => void;
 }
 
 type FilterMode = 'all' | 'recorded' | 'alerts' | 'pending';
@@ -18,9 +23,13 @@ type ColumnGroup = 'core' | 'feed' | 'quality' | 'all';
 export function RegistryView({
   flock,
   records,
+  canEdit = true,
+  linkedSheetTitle,
+  hasPendingSheetSync = false,
   onUpdateRecord,
   onBulkReplaceRecords,
   onOpenEntryModal,
+  onOpenGoogleSheets,
 }: RegistryViewProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [columnGroup, setColumnGroup] = useState<ColumnGroup>('core');
@@ -40,15 +49,17 @@ export function RegistryView({
         if (!r.mortalityAlert && !belowProd) return false;
       }
       if (q) {
+        const startIso = resolveWeekStartIso(r.dateLabel, flock.startDate, r.ageWeek);
+        const rangeLabel = formatWeekDateRange(startIso, r.dateLabel).toLowerCase();
         const matchesWeek = String(r.ageWeek).includes(q);
         const matchesPhase = r.feedPhase.toLowerCase().includes(q);
-        const matchesDate = (r.dateLabel ?? '').toLowerCase().includes(q);
+        const matchesDate = (r.dateLabel ?? '').toLowerCase().includes(q) || rangeLabel.includes(q);
         const matchesNotes = (r.notes ?? '').toLowerCase().includes(q);
         return matchesWeek || matchesPhase || matchesDate || matchesNotes;
       }
       return true;
     });
-  }, [records, filterMode, searchQuery]);
+  }, [records, filterMode, searchQuery, flock.startDate]);
 
   const startEdit = (week: number, field: keyof WeeklyRecord, currentVal: number | string | null | undefined) => {
     setEditingCell({ week, field });
@@ -133,6 +144,18 @@ export function RegistryView({
       );
     }
 
+    if (!canEdit) {
+      return (
+        <span
+          className={`block w-full text-right px-1.5 py-0.5 font-mono tabular-nums ${
+            val === null ? 'text-[#A0AAA5]' : highlightClass || 'text-[#14211D] font-medium'
+          }`}
+        >
+          {val !== null ? formatNumber(val, decimals) : '—'}
+        </span>
+      );
+    }
+
     return (
       <button
         type="button"
@@ -159,7 +182,9 @@ export function RegistryView({
             Hoja de registro semanal
           </h1>
           <p className="text-xs text-[#76847E] mt-1">
-            Haz clic en cualquier celda numérica para editar en línea. Masa de huevo, FC y % meta se calculan automáticamente.
+            {canEdit
+              ? 'Haz clic en cualquier celda numérica para editar en línea. Masa de huevo, FC y % meta se calculan automáticamente.'
+              : 'Modo consulta (solo lectura). Puedes filtrar, revisar métricas y exportar a CSV.'}
           </p>
         </div>
 
@@ -173,12 +198,34 @@ export function RegistryView({
           />
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#14211D] bg-white border border-[#DFE3DD] hover:bg-[#F0F2EE] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            onClick={onOpenGoogleSheets}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+              linkedSheetTitle
+                ? hasPendingSheetSync
+                  ? 'bg-[#FEF7ED] border-[#F3D7B6] text-[#C46A1C] hover:bg-[#FCECD9]'
+                  : 'bg-[#EAF3EE] border-[#C6DFD0] text-[#1F6F4A] hover:bg-[#DCECE3]'
+                : 'bg-white border-[#DFE3DD] text-[#14211D] hover:bg-[#F0F2EE]'
+            }`}
           >
-            <Upload className="w-3.5 h-3.5 text-[#51605A]" />
-            Importar CSV
+            <FileSpreadsheet
+              className={`w-3.5 h-3.5 ${hasPendingSheetSync ? 'text-[#C46A1C]' : 'text-[#1F6F4A]'}`}
+            />
+            {linkedSheetTitle
+              ? hasPendingSheetSync
+                ? 'Google Sheets · Pendiente'
+                : 'Google Sheets · Guardado'
+              : 'Google Sheets'}
           </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#14211D] bg-white border border-[#DFE3DD] hover:bg-[#F0F2EE] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#51605A]" />
+              Importar CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={() => exportFlockToCsv(flock)}
@@ -187,14 +234,16 @@ export function RegistryView({
             <Download className="w-3.5 h-3.5 text-[#51605A]" />
             Exportar CSV
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenEntryModal(nextEmptyWeek)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Registrar semana {nextEmptyWeek}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => onOpenEntryModal(nextEmptyWeek)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Registrar semana {nextEmptyWeek}
+            </button>
+          )}
         </div>
       </div>
 
@@ -284,7 +333,7 @@ export function RegistryView({
                 <th className="sticky left-0 z-10 bg-[#F6F7F5] text-left font-semibold px-3 py-2.5 whitespace-nowrap border-r border-[#ECEFE9]">
                   Sem
                 </th>
-                <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Fecha</th>
+                <th className="text-left font-medium px-2.5 py-2.5 whitespace-nowrap">Periodo / Fecha</th>
 
                 {showCore && (
                   <>
@@ -320,7 +369,9 @@ export function RegistryView({
                   </>
                 )}
 
-                <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Acción</th>
+                {canEdit && (
+                  <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Acción</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ECEFE9]">
@@ -330,9 +381,9 @@ export function RegistryView({
                     {r.ageWeek}
                   </td>
                   <td className="px-2.5 py-1.5 text-[#51605A] whitespace-nowrap">
-                    {editingCell?.week === r.ageWeek && editingCell?.field === 'dateLabel' ? (
+                    {canEdit && editingCell?.week === r.ageWeek && editingCell?.field === 'dateLabel' ? (
                       <input
-                        type="text"
+                        type="date"
                         autoFocus
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
@@ -341,16 +392,25 @@ export function RegistryView({
                           if (e.key === 'Enter') commitEdit(r, true);
                           if (e.key === 'Escape') setEditingCell(null);
                         }}
-                        className="w-24 px-1.5 py-0.5 text-xs bg-white border border-[#1F6F4A] rounded focus:outline-none"
+                        className="px-1.5 py-0.5 text-xs font-mono bg-white border border-[#1F6F4A] rounded focus:outline-none"
                       />
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => startEdit(r.ageWeek, 'dateLabel', r.dateLabel)}
-                        className="hover:text-[#14211D] cursor-pointer"
-                      >
-                        {r.dateLabel || r.ageWeek}
-                      </button>
+                      (() => {
+                        const startIso = resolveWeekStartIso(r.dateLabel, flock.startDate, r.ageWeek);
+                        const rangeLabel = formatWeekDateRange(startIso, r.dateLabel);
+                        return canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() => startEdit(r.ageWeek, 'dateLabel', startIso)}
+                            className="hover:text-[#14211D] hover:underline cursor-pointer tabular-nums"
+                            title="Clic para cambiar la fecha de inicio de esta semana"
+                          >
+                            {rangeLabel}
+                          </button>
+                        ) : (
+                          <span className="tabular-nums">{rangeLabel}</span>
+                        );
+                      })()
                     )}
                   </td>
 
@@ -423,7 +483,7 @@ export function RegistryView({
                       <td className="px-1.5 py-1.5">{renderEditableNum(r, 'fragilePct', 2)}</td>
                       <td className="px-1.5 py-1.5">{renderEditableNum(r, 'dirtyPct', 2)}</td>
                       <td className="px-2.5 py-1.5 text-[#51605A] whitespace-nowrap">
-                        {editingCell?.week === r.ageWeek && editingCell?.field === 'feedPhase' ? (
+                        {canEdit && editingCell?.week === r.ageWeek && editingCell?.field === 'feedPhase' ? (
                           <input
                             type="text"
                             autoFocus
@@ -436,7 +496,7 @@ export function RegistryView({
                             }}
                             className="w-24 px-1.5 py-0.5 text-xs bg-white border border-[#1F6F4A] rounded focus:outline-none"
                           />
-                        ) : (
+                        ) : canEdit ? (
                           <button
                             type="button"
                             onClick={() => startEdit(r.ageWeek, 'feedPhase', r.feedPhase)}
@@ -444,21 +504,25 @@ export function RegistryView({
                           >
                             {r.feedPhase || '—'}
                           </button>
+                        ) : (
+                          <span>{r.feedPhase || '—'}</span>
                         )}
                       </td>
                     </>
                   )}
 
-                  <td className="px-3 py-1.5 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => onOpenEntryModal(r.ageWeek)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#1F6F4A] hover:underline cursor-pointer"
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      Editar
-                    </button>
-                  </td>
+                  {canEdit && (
+                    <td className="px-3 py-1.5 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onOpenEntryModal(r.ageWeek)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1F6F4A] hover:underline cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Editar
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
               {filteredRecords.length === 0 && (

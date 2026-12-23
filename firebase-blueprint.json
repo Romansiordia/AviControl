@@ -242,6 +242,149 @@
         }
       },
       "required": ["ownerId", "ageWeek", "dateLabel", "feedPhase", "notes", "updatedAt"]
+    },
+    "AccessGrant": {
+      "title": "AccessGrant",
+      "description": "Admin-managed user access authorization specifying role and client scope without storing passwords.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "emailLower": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "editor", "viewer"]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "client"]
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "authMode": {
+          "type": "string",
+          "enum": ["google", "email_password", "any"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "emailLower",
+        "displayName",
+        "role",
+        "scope",
+        "clientId",
+        "clientName",
+        "authMode",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "UID-keyed verified membership claim bound 1:1 to an active AccessGrant.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "emailLower": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "editor", "viewer"]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "client"]
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "grantId",
+        "ownerId",
+        "emailLower",
+        "role",
+        "scope",
+        "clientId",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -249,13 +392,21 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile isolated strictly to the owner."
     },
+    "/accessGrants/{grantId}": {
+      "schema": { "$ref": "#/entities/AccessGrant" },
+      "description": "Admin-managed user access rules by email, role, and client scope."
+    },
+    "/memberships/{userId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "Verified UID-keyed membership link bound to an active AccessGrant."
+    },
     "/clients/{clientId}": {
       "schema": { "$ref": "#/entities/Client" },
-      "description": "Poultry clients/companies owned by the authenticated user."
+      "description": "Poultry clients/companies owned by the workspace owner."
     },
     "/farms/{farmId}": {
       "schema": { "$ref": "#/entities/Farm" },
-      "description": "Farms belonging to a client and owned by the authenticated user."
+      "description": "Farms belonging to a client and owned by the workspace owner."
     },
     "/flocks/{flockId}": {
       "schema": { "$ref": "#/entities/Flock" },

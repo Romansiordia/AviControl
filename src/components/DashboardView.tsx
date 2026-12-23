@@ -23,6 +23,7 @@ import {
   Egg,
   Filter,
   HeartPulse,
+  Maximize2,
   Plus,
   RotateCcw,
   Scale,
@@ -48,208 +49,31 @@ import {
   getMortalityBarColor,
   getProductionBarColor,
 } from '../utils/alerts';
+import { formatWeekDateRange, resolveWeekStartIso } from '../utils/dates';
 import { RadialGauge } from './RadialGauge';
+import {
+  ChartRow,
+  ChartViewMode,
+  ChartZoomModal,
+  RichChartTooltip,
+  ZoomChartId,
+  computeAxisDomain,
+} from './ChartZoomModal';
 
 interface DashboardViewProps {
   flock: Flock;
   records: ComputedWeeklyRecord[];
+  canEdit?: boolean;
   onQuickAddWeek: (week?: number) => void;
   onSelectWeekForEdit: (week: number) => void;
 }
 
 type PresetId = 'recorded' | 'all' | 'peak' | 'mid' | 'last8' | 'custom';
-type ChartViewMode = 'auto' | 'bars' | 'lines';
-
-interface ChartRow extends ComputedWeeklyRecord {
-  prevProductionDelta: number | null;
-  prevEggWeightDelta: number | null;
-  prevFeedDelta: number | null;
-  prevMortDelta: number | null;
-  cumMortality: number;
-  estDailyEggs: number | null;
-  feedStdUpper: number | null;
-  feedStdLower: number | null;
-}
-
-interface CustomTooltipProps {
-  active?: boolean;
-  payload?: Array<{ payload?: ChartRow }>;
-  metric: 'production' | 'eggWeight' | 'mortality' | 'feedIntake' | 'eggMass' | 'fc';
-}
-
-function RichChartTooltip({ active, payload, metric }: CustomTooltipProps) {
-  const row = payload?.[0]?.payload;
-  if (!active || !row) return null;
-
-  let title = '';
-  let actualLabel = '—';
-  let stdLabel = '—';
-  let vsStd: number | null = null;
-  let vsPrev: number | null = null;
-  let unit = '';
-  let decimals = 1;
-  let extraLine: string | null = null;
-
-  if (metric === 'production') {
-    title = '% Producción';
-    unit = '%';
-    decimals = 1;
-    actualLabel = row.productionActual !== null ? `${formatNumber(row.productionActual, 1)}%` : '—';
-    stdLabel = row.productionStd !== null ? `${formatNumber(row.productionStd, 1)}%` : '—';
-    vsStd = row.productionDelta;
-    vsPrev = row.prevProductionDelta;
-    if (row.estDailyEggs !== null) {
-      extraLine = `~${formatInt(row.estDailyEggs)} huevos/día estimados`;
-    }
-  } else if (metric === 'eggWeight') {
-    title = 'Peso de Huevo';
-    unit = 'g';
-    decimals = 1;
-    actualLabel = row.eggWeightActual !== null ? `${formatNumber(row.eggWeightActual, 1)} g` : '—';
-    stdLabel = row.eggWeightStd !== null ? `${formatNumber(row.eggWeightStd, 1)} g` : '—';
-    vsStd = row.eggWeightDelta;
-    vsPrev = row.prevEggWeightDelta;
-  } else if (metric === 'mortality') {
-    title = 'Mortalidad Semanal';
-    unit = '%';
-    decimals = 3;
-    actualLabel = row.mortalityActual !== null ? `${formatNumber(row.mortalityActual, 3)}%` : '—';
-    stdLabel = row.mortalityStd !== null ? `${formatNumber(row.mortalityStd, 2)}%` : '—';
-    vsStd =
-      row.mortalityActual !== null && row.mortalityStd !== null
-        ? round(row.mortalityActual - row.mortalityStd, 3)
-        : null;
-    vsPrev = row.prevMortDelta;
-    extraLine = `Acumulada del lote: ${formatNumber(row.cumMortality, 2)}%`;
-  } else if (metric === 'feedIntake') {
-    title = 'Consumo de Alimento';
-    unit = 'g/d';
-    decimals = 1;
-    actualLabel = row.feedIntakeActual !== null ? `${formatNumber(row.feedIntakeActual, 0)} g/d` : '—';
-    stdLabel = row.feedIntakeStd !== null ? `${formatNumber(row.feedIntakeStd, 0)} g/d` : '—';
-    vsStd = row.feedIntakeDelta;
-    vsPrev = row.prevFeedDelta;
-  } else if (metric === 'eggMass') {
-    title = 'Masa de Huevo';
-    unit = 'g/d';
-    decimals = 1;
-    actualLabel = row.eggMassActual !== null ? `${formatNumber(row.eggMassActual, 1)} g/d` : '—';
-    stdLabel = row.eggMassStd !== null ? `${formatNumber(row.eggMassStd, 1)} g/d` : '—';
-    vsStd =
-      row.eggMassActual !== null && row.eggMassStd !== null
-        ? round(row.eggMassActual - row.eggMassStd, 1)
-        : null;
-  } else if (metric === 'fc') {
-    title = 'Conversión (FC)';
-    unit = '';
-    decimals = 2;
-    actualLabel = row.fcActual !== null ? formatNumber(row.fcActual, 2) : '—';
-    stdLabel = row.fcStd !== null ? formatNumber(row.fcStd, 2) : '—';
-    vsStd =
-      row.fcActual !== null && row.fcStd !== null ? round(row.fcActual - row.fcStd, 2) : null;
-  }
-
-  const formatDelta = (val: number | null) => {
-    if (val === null) return null;
-    return `${val > 0 ? '+' : ''}${formatNumber(val, decimals)}${unit ? ` ${unit}` : ''}`;
-  };
-
-  return (
-    <div className="bg-white border border-[#DFE3DD] rounded-lg px-3.5 py-2.5 shadow-sm text-xs min-w-[205px]">
-      <div className="flex items-center justify-between gap-3 pb-1.5 mb-1.5 border-b border-[#ECEFE9]">
-        <span className="font-semibold text-[#14211D]">{title}</span>
-        <span className="font-mono font-semibold text-[#14211D] tabular-nums">
-          Sem {row.ageWeek}
-        </span>
-      </div>
-
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-[#51605A]">Actual</span>
-          <span className="font-mono font-semibold text-[#14211D] tabular-nums">{actualLabel}</span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-[#51605A]">Estándar</span>
-          <span className="font-mono text-[#51605A] tabular-nums">{stdLabel}</span>
-        </div>
-        {vsStd !== null && (
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-[#51605A]">Vs. estándar</span>
-            <span
-              className={`font-mono font-medium tabular-nums ${
-                metric === 'mortality'
-                  ? vsStd > 0
-                    ? 'text-[#DC2626]'
-                    : 'text-[#16A34A]'
-                  : metric === 'fc'
-                  ? vsStd > 0.1
-                    ? 'text-[#DC2626]'
-                    : vsStd <= 0
-                    ? 'text-[#16A34A]'
-                    : 'text-[#D97706]'
-                  : metric === 'production'
-                  ? vsStd >= -1
-                    ? 'text-[#16A34A]'
-                    : vsStd >= -5
-                    ? 'text-[#D97706]'
-                    : 'text-[#DC2626]'
-                  : Math.abs(vsStd) <= (metric === 'feedIntake' ? 6 : 2.5)
-                  ? 'text-[#16A34A]'
-                  : 'text-[#D97706]'
-              }`}
-            >
-              {formatDelta(vsStd)}
-            </span>
-          </div>
-        )}
-        {vsPrev !== null && (
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-[#76847E]">Vs. sem. anterior</span>
-            <span className="font-mono text-[#51605A] tabular-nums">{formatDelta(vsPrev)}</span>
-          </div>
-        )}
-      </div>
-
-      {extraLine && (
-        <div className="mt-1.5 pt-1.5 border-t border-[#ECEFE9] text-[11px] text-[#51605A] font-mono tabular-nums">
-          {extraLine}
-        </div>
-      )}
-
-      {(row.feedPhase || row.notes) && (
-        <div className="mt-1.5 pt-1.5 border-t border-[#ECEFE9] text-[11px] text-[#51605A] space-y-0.5 max-w-[230px]">
-          {row.feedPhase && <div>Fase: {row.feedPhase}</div>}
-          {row.notes && <div className="text-[#14211D] leading-snug">{row.notes}</div>}
-        </div>
-      )}
-
-      <div className="mt-1.5 text-[10px] text-[#76847E]">Clic en la gráfica para editar esta semana</div>
-    </div>
-  );
-}
-
-function computeAxisDomain(
-  values: Array<number | null | undefined>,
-  autoZoom: boolean,
-  fallback: [number, number],
-  pad: number,
-  hardMin = 0,
-  hardMax = 200
-): [number, number] {
-  if (!autoZoom) return fallback;
-  const nums = values.filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
-  if (nums.length === 0) return fallback;
-  const minVal = Math.min(...nums);
-  const maxVal = Math.max(...nums);
-  const lo = Math.max(hardMin, Math.floor(minVal - pad));
-  const hi = Math.min(hardMax, Math.ceil(maxVal + pad));
-  if (hi - lo < pad * 1.5) return fallback;
-  return [lo, hi];
-}
 
 export function DashboardView({
   flock,
   records,
+  canEdit = true,
   onQuickAddWeek,
   onSelectWeekForEdit,
 }: DashboardViewProps) {
@@ -270,6 +94,7 @@ export function DashboardView({
   const [chartMode, setChartMode] = useState<ChartViewMode>('auto');
   const [autoZoomY, setAutoZoomY] = useState(true);
   const [showCumMortality, setShowCumMortality] = useState(true);
+  const [zoomedChartId, setZoomedChartId] = useState<ZoomChartId | null>(null);
 
   const applyPreset = (id: PresetId) => {
     setPreset(id);
@@ -338,9 +163,13 @@ export function DashboardView({
           r.productionActual !== null ? Math.round((layers * r.productionActual) / 100) : null,
         feedStdUpper: r.feedIntakeStd !== null ? r.feedIntakeStd + 6 : null,
         feedStdLower: r.feedIntakeStd !== null ? Math.max(0, r.feedIntakeStd - 6) : null,
+        weekDateRange: formatWeekDateRange(
+          resolveWeekStartIso(r.dateLabel, flock.startDate, r.ageWeek),
+          `Semana ${r.ageWeek}`
+        ),
       };
     });
-  }, [records, flock.housedLayers]);
+  }, [records, flock.housedLayers, flock.startDate]);
 
   const filteredRecords = useMemo(() => {
     if (selectedChips.length > 0) {
@@ -352,7 +181,7 @@ export function DashboardView({
       return enrichedAll.filter(
         (r) =>
           r.ageWeek >= recordedWeeks[0] &&
-          r.ageWeek <= Math.max(recordedWeeks[recordedWeeks.length - 1], 72)
+          r.ageWeek <= recordedWeeks[recordedWeeks.length - 1]
       );
     }
     return enrichedAll.filter((r) => r.ageWeek >= fromWeek && r.ageWeek <= toWeek);
@@ -492,13 +321,6 @@ export function DashboardView({
       : filteredRecords.length > 0
       ? `Semanas ${filteredRecords[0].ageWeek}–${filteredRecords[filteredRecords.length - 1].ageWeek}`
       : 'Sin rango';
-
-  const handleChartClick = (data: { activeLabel?: string | number }) => {
-    const wk = Number(data?.activeLabel);
-    if (Number.isFinite(wk)) {
-      onSelectWeekForEdit(wk);
-    }
-  };
 
   const singleBarSize =
     filteredRecords.length <= 4 ? 52 : filteredRecords.length <= 16 ? 20 : undefined;
@@ -772,16 +594,20 @@ export function DashboardView({
             Aún no hay registros semanales en {flock.name}
           </h2>
           <p className="text-sm text-[#51605A] mt-1 max-w-md mx-auto">
-            Registra tu primera semana de producción para activar los medidores y gráficas comparativas contra el estándar {flock.lineage}.
+            {canEdit
+              ? `Registra tu primera semana de producción para activar los medidores y gráficas comparativas contra el estándar ${flock.lineage}.`
+              : `Este lote aún no tiene registros semanales capturados contra el estándar ${flock.lineage}.`}
           </p>
-          <button
-            type="button"
-            onClick={() => onQuickAddWeek(18)}
-            className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Registrar semana 18
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => onQuickAddWeek(18)}
+              className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Registrar semana 18
+            </button>
+          )}
         </div>
       )}
 
@@ -801,7 +627,7 @@ export function DashboardView({
           subtitle={
             gaugeMode === 'latest'
               ? latestWithProd
-                ? `Semana ${latestWithProd.ageWeek} · ${activeRangeLabel}`
+                ? `Sem ${latestWithProd.ageWeek} · ${latestWithProd.weekDateRange}`
                 : 'Sin registro'
               : `Promedio · ${activeRangeLabel}`
           }
@@ -820,7 +646,7 @@ export function DashboardView({
           subtitle={
             gaugeMode === 'latest'
               ? latestWithWeight
-                ? `Semana ${latestWithWeight.ageWeek} · ${activeRangeLabel}`
+                ? `Sem ${latestWithWeight.ageWeek} · ${latestWithWeight.weekDateRange}`
                 : 'Sin registro'
               : `Promedio · ${activeRangeLabel}`
           }
@@ -839,7 +665,7 @@ export function DashboardView({
           subtitle={
             gaugeMode === 'latest'
               ? latestWithFeed
-                ? `Semana ${latestWithFeed.ageWeek} · ${activeRangeLabel}`
+                ? `Sem ${latestWithFeed.ageWeek} · ${latestWithFeed.weekDateRange}`
                 : 'Sin registro'
               : `Promedio · ${activeRangeLabel}`
           }
@@ -934,8 +760,13 @@ export function DashboardView({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onSelectWeekForEdit(item.week)}
-                className="text-left px-3 py-3 hover:bg-[#F8FAF7] rounded-lg transition-colors flex flex-col justify-between gap-2 cursor-pointer group"
+                disabled={!canEdit}
+                onClick={() => {
+                  if (canEdit) onSelectWeekForEdit(item.week);
+                }}
+                className={`text-left px-3 py-3 rounded-lg transition-colors flex flex-col justify-between gap-2 group ${
+                  canEdit ? 'hover:bg-[#F8FAF7] cursor-pointer' : 'cursor-default'
+                }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -964,10 +795,12 @@ export function DashboardView({
                     {item.detail}
                   </p>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1F6F4A]">
-                  Revisar semana {item.week}
-                  <ArrowUpRight className="w-3 h-3" />
-                </span>
+                {canEdit && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1F6F4A]">
+                    Revisar semana {item.week}
+                    <ArrowUpRight className="w-3 h-3" />
+                  </span>
+                )}
               </button>
               );
             })}
@@ -993,18 +826,19 @@ export function DashboardView({
           </span>
         </div>
         <span className="text-[11px] text-[#76847E]">
+          Clic en cualquier gráfica para ampliar con zoom ·{' '}
           {chartMode === 'auto'
             ? filteredRecords.length <= 16
-              ? 'Vista automática: barras con etiquetas exactas'
-              : 'Vista automática: curvas para historial amplio (filtra ≤16 sem para barras)'
-            : `Vista manual: ${chartMode === 'bars' ? 'barras' : 'curvas'}`}
+              ? 'barras con etiquetas exactas'
+              : 'curvas para historial amplio'
+            : `vista manual: ${chartMode === 'bars' ? 'barras' : 'curvas'}`}
         </span>
       </div>
 
       {/* 4 Primary Dynamic Composed Charts */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* 1. % Producción */}
-        <section className="bg-white border border-[#DFE3DD] rounded-xl p-5">
+        <section className="bg-white border border-[#DFE3DD] hover:border-[#B9C4BA] transition-colors rounded-xl p-5">
           <div className="flex items-start justify-between gap-2 mb-4">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#EAF3EE] text-[#1F6F4A] flex items-center justify-center shrink-0 mt-0.5">
@@ -1026,14 +860,25 @@ export function DashboardView({
                 <span className="w-3 h-0.5 bg-[#C46A1C]" />
                 Estándar
               </span>
+              <button
+                type="button"
+                onClick={() => setZoomedChartId('production')}
+                aria-label="Hacer zoom en gráfica de producción"
+                title="Ampliar gráfica"
+                className="p-1.5 rounded-md border border-[#DFE3DD] text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <div className="h-[270px] w-full">
+          <div
+            onClick={() => setZoomedChartId('production')}
+            className="h-[270px] w-full cursor-zoom-in"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
                 data={filteredRecords}
                 margin={{ top: 18, right: 10, left: -12, bottom: 0 }}
-                onClick={handleChartClick}
               >
                 <defs>
                   <linearGradient id="prodAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1116,7 +961,7 @@ export function DashboardView({
         </section>
 
         {/* 2. Peso de Huevo (g) */}
-        <section className="bg-white border border-[#DFE3DD] rounded-xl p-5">
+        <section className="bg-white border border-[#DFE3DD] hover:border-[#B9C4BA] transition-colors rounded-xl p-5">
           <div className="flex items-start justify-between gap-2 mb-4">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#EBF3F4] text-[#2C6B74] flex items-center justify-center shrink-0 mt-0.5">
@@ -1138,14 +983,25 @@ export function DashboardView({
                 <span className="w-3 h-0.5 bg-[#C46A1C]" />
                 Estándar
               </span>
+              <button
+                type="button"
+                onClick={() => setZoomedChartId('eggWeight')}
+                aria-label="Hacer zoom en gráfica de peso de huevo"
+                title="Ampliar gráfica"
+                className="p-1.5 rounded-md border border-[#DFE3DD] text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <div className="h-[270px] w-full">
+          <div
+            onClick={() => setZoomedChartId('eggWeight')}
+            className="h-[270px] w-full cursor-zoom-in"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
                 data={filteredRecords}
                 margin={{ top: 18, right: 10, left: -12, bottom: 0 }}
-                onClick={handleChartClick}
               >
                 <defs>
                   <linearGradient id="eggAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1213,7 +1069,7 @@ export function DashboardView({
         </section>
 
         {/* 3. Mortalidad Semanal (%) + Acumulada */}
-        <section className="bg-white border border-[#DFE3DD] rounded-xl p-5">
+        <section className="bg-white border border-[#DFE3DD] hover:border-[#B9C4BA] transition-colors rounded-xl p-5">
           <div className="flex items-start justify-between gap-2 mb-4">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center shrink-0 mt-0.5">
@@ -1237,14 +1093,25 @@ export function DashboardView({
                   Acum.
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => setZoomedChartId('mortality')}
+                aria-label="Hacer zoom en gráfica de mortalidad"
+                title="Ampliar gráfica"
+                className="p-1.5 rounded-md border border-[#DFE3DD] text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <div className="h-[270px] w-full">
+          <div
+            onClick={() => setZoomedChartId('mortality')}
+            className="h-[270px] w-full cursor-zoom-in"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
                 data={filteredRecords}
                 margin={{ top: 18, right: showCumMortality ? 6 : 10, left: -12, bottom: 0 }}
-                onClick={handleChartClick}
               >
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#ECEFE9" />
                 <XAxis
@@ -1327,7 +1194,7 @@ export function DashboardView({
         </section>
 
         {/* 4. Consumo de Alimento (g/d) */}
-        <section className="bg-white border border-[#DFE3DD] rounded-xl p-5">
+        <section className="bg-white border border-[#DFE3DD] hover:border-[#B9C4BA] transition-colors rounded-xl p-5">
           <div className="flex items-start justify-between gap-2 mb-4">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#EEF0F6] text-[#3F4E75] flex items-center justify-center shrink-0 mt-0.5">
@@ -1349,14 +1216,25 @@ export function DashboardView({
                 <span className="w-3 h-0.5 bg-[#C46A1C]" />
                 Estándar
               </span>
+              <button
+                type="button"
+                onClick={() => setZoomedChartId('feedIntake')}
+                aria-label="Hacer zoom en gráfica de consumo de alimento"
+                title="Ampliar gráfica"
+                className="p-1.5 rounded-md border border-[#DFE3DD] text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <div className="h-[270px] w-full">
+          <div
+            onClick={() => setZoomedChartId('feedIntake')}
+            className="h-[270px] w-full cursor-zoom-in"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
                 data={filteredRecords}
                 margin={{ top: 18, right: 10, left: -12, bottom: 0 }}
-                onClick={handleChartClick}
               >
                 <defs>
                   <linearGradient id="feedAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1451,7 +1329,7 @@ export function DashboardView({
 
       {/* Secondary Analytical Row */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <section className="bg-white border border-[#DFE3DD] rounded-xl p-5">
+        <section className="bg-white border border-[#DFE3DD] hover:border-[#B9C4BA] transition-colors rounded-xl p-5">
           <div className="flex items-start justify-between gap-2 mb-4">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#EAF3EE] text-[#1F6F4A] flex items-center justify-center shrink-0 mt-0.5">
@@ -1473,14 +1351,25 @@ export function DashboardView({
                 <span className="w-3 h-0.5 bg-[#475569]" />
                 Estándar
               </span>
+              <button
+                type="button"
+                onClick={() => setZoomedChartId('eggMass')}
+                aria-label="Hacer zoom en gráfica de masa de huevo"
+                title="Ampliar gráfica"
+                className="p-1.5 rounded-md border border-[#DFE3DD] text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <div className="h-[240px] w-full">
+          <div
+            onClick={() => setZoomedChartId('eggMass')}
+            className="h-[240px] w-full cursor-zoom-in"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
                 data={filteredRecords}
                 margin={{ top: 10, right: 10, left: -12, bottom: 0 }}
-                onClick={handleChartClick}
               >
                 <defs>
                   <linearGradient id="massAreaGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1535,7 +1424,7 @@ export function DashboardView({
           </div>
         </section>
 
-        <section className="bg-white border border-[#DFE3DD] rounded-xl p-5 flex flex-col">
+        <section className="bg-white border border-[#DFE3DD] hover:border-[#B9C4BA] transition-colors rounded-xl p-5 flex flex-col">
           <div className="flex items-start justify-between gap-2 mb-4">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#FBF3EA] text-[#C46A1C] flex items-center justify-center shrink-0 mt-0.5">
@@ -1586,9 +1475,21 @@ export function DashboardView({
                   </span>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setZoomedChartId('qualityOrFc')}
+                aria-label="Hacer zoom en gráfica secundaria"
+                title="Ampliar gráfica"
+                className="p-1.5 rounded-md border border-[#DFE3DD] text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-          <div className="h-[240px] w-full">
+          <div
+            onClick={() => setZoomedChartId('qualityOrFc')}
+            className="h-[240px] w-full cursor-zoom-in"
+          >
             <ResponsiveContainer width="100%" height="100%">
               {hasEggQualityData && !hasBodyWeightActual ? (
                 <ComposedChart
@@ -1620,7 +1521,6 @@ export function DashboardView({
                       (r.fcStd === null || r.fcStd <= 4.5)
                   )}
                   margin={{ top: 10, right: 10, left: -12, bottom: 0 }}
-                  onClick={handleChartClick}
                 >
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#ECEFE9" />
                   <XAxis
@@ -1664,6 +1564,22 @@ export function DashboardView({
           )}
         </section>
       </div>
+
+      {zoomedChartId && (
+        <ChartZoomModal
+          chartId={zoomedChartId}
+          flock={flock}
+          records={filteredRecords}
+          eventMarkers={eventMarkers}
+          hasEggQualityMode={hasEggQualityData && !hasBodyWeightActual}
+          initialChartMode={chartMode}
+          initialAutoZoomY={autoZoomY}
+          initialShowCumMortality={showCumMortality}
+          onChangeChart={setZoomedChartId}
+          onClose={() => setZoomedChartId(null)}
+          onEditWeek={onSelectWeekForEdit}
+        />
+      )}
     </div>
   );
 }

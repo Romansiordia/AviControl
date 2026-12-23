@@ -74,7 +74,43 @@ export interface Flock {
   records: WeeklyRecord[];
 }
 
-export type AppView = 'dashboard' | 'registry' | 'standards' | 'flocks' | 'clients';
+export type AccessRole = 'admin' | 'editor' | 'viewer';
+export type AccessScope = 'all' | 'client';
+export type AccessAuthMode = 'google' | 'email_password' | 'any';
+
+export interface AccessGrant {
+  id: string;
+  ownerId: string;
+  emailLower: string;
+  displayName: string;
+  role: AccessRole;
+  scope: AccessScope;
+  clientId: string; // 'ALL' when scope === 'all', or actual clientId
+  clientName: string;
+  authMode: AccessAuthMode;
+  active: boolean;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceSessionAccess {
+  status: 'admin' | 'authorized' | 'unverified' | 'unauthorized' | 'paused';
+  role: AccessRole;
+  scope: AccessScope;
+  clientId: string;
+  clientName: string;
+  effectiveOwnerId: string;
+  grantId?: string;
+}
+
+export type AppView =
+  | 'dashboard'
+  | 'registry'
+  | 'standards'
+  | 'flocks'
+  | 'clients'
+  | 'access';
 
 export interface FarmStoreState {
   version: number;

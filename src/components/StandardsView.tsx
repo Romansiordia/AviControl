@@ -14,10 +14,11 @@ import { formatNumber } from '../utils/calculations';
 interface StandardsViewProps {
   flock: Flock;
   records: ComputedWeeklyRecord[];
+  canEdit?: boolean;
   onUpdateRecord: (record: WeeklyRecord) => void;
 }
 
-export function StandardsView({ flock, records, onUpdateRecord }: StandardsViewProps) {
+export function StandardsView({ flock, records, canEdit = true, onUpdateRecord }: StandardsViewProps) {
   const [editingCell, setEditingCell] = useState<{ week: number; field: keyof WeeklyRecord } | null>(null);
   const [editValue, setEditValue] = useState('');
   const [showAllWeeks, setShowAllWeeks] = useState(false);
@@ -25,12 +26,13 @@ export function StandardsView({ flock, records, onUpdateRecord }: StandardsViewP
   const visibleRecords = showAllWeeks ? records : records.filter((r) => r.ageWeek <= 90);
 
   const startEdit = (week: number, field: keyof WeeklyRecord, val: number | null) => {
+    if (!canEdit) return;
     setEditingCell({ week, field });
     setEditValue(val === null ? '' : String(val));
   };
 
   const commitEdit = (week: number) => {
-    if (!editingCell) return;
+    if (!editingCell || !canEdit) return;
     const raw = flock.records.find((r) => r.ageWeek === week);
     if (!raw) {
       setEditingCell(null);
@@ -46,7 +48,7 @@ export function StandardsView({ flock, records, onUpdateRecord }: StandardsViewP
 
   const renderStdCell = (r: ComputedWeeklyRecord, field: keyof WeeklyRecord, decimals: number) => {
     const val = r[field] as number | null;
-    const isEditing = editingCell?.week === r.ageWeek && editingCell?.field === field;
+    const isEditing = canEdit && editingCell?.week === r.ageWeek && editingCell?.field === field;
     if (isEditing) {
       return (
         <input
@@ -62,6 +64,17 @@ export function StandardsView({ flock, records, onUpdateRecord }: StandardsViewP
           }}
           className="w-20 px-1.5 py-0.5 text-right text-xs font-mono bg-white border border-[#1F6F4A] rounded focus:outline-none tabular-nums"
         />
+      );
+    }
+    if (!canEdit) {
+      return (
+        <span
+          className={`block w-full text-right px-1.5 py-0.5 font-mono tabular-nums ${
+            val === null ? 'text-[#A0AAA5]' : 'text-[#14211D]'
+          }`}
+        >
+          {val !== null ? formatNumber(val, decimals) : '—'}
+        </span>
       );
     }
     return (
@@ -89,7 +102,9 @@ export function StandardsView({ flock, records, onUpdateRecord }: StandardsViewP
             Curva estándar de referencia
           </h1>
           <p className="text-xs text-[#76847E] mt-1 max-w-2xl">
-            Ajusta los valores objetivo para este lote haciendo clic en cualquier celda. La masa de huevo y conversión alimenticia (FC) estándar se recalculan automáticamente para evitar errores de fórmula como #¡DIV/0!.
+            {canEdit
+              ? 'Ajusta los valores objetivo para este lote haciendo clic en cualquier celda. La masa de huevo y conversión alimenticia (FC) estándar se recalculan automáticamente para evitar errores de fórmula como #¡DIV/0!.'
+              : 'Consulta los valores objetivo de referencia genética configurados para este lote.'}
           </p>
         </div>
 

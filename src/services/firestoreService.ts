@@ -13,8 +13,18 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
-import { ClientRecord, FarmRecord, Flock, WeeklyRecord } from '../types/farm';
+import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  AccessAuthMode,
+  AccessGrant,
+  AccessRole,
+  AccessScope,
+  ClientRecord,
+  FarmRecord,
+  Flock,
+  WeeklyRecord,
+  WorkspaceSessionAccess,
+} from '../types/farm';
 
 function sanitizeId(raw: string): string {
   const clean = raw.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').slice(0, 80);
@@ -73,42 +83,190 @@ export interface CloudWorkspaceData {
   flocks: Flock[];
 }
 
-export async function fetchWorkspaceData(uid: string): Promise<CloudWorkspaceData> {
+export async function resolveUserAccessSession(user: User): Promise<WorkspaceSessionAccess> {
+  const emailLower = (user.email ?? '').trim().toLowerCase();
+
+  if (!user.emailVerified) {
+    return {
+      status: 'unverified',
+      role: 'viewer',
+      scope: 'client',
+      clientId: '',
+      clientName: '',
+      effectiveOwnerId: '',
+    };
+  }
+
+  if (emailLower === ADMIN_EMAIL.toLowerCase()) {
+    return {
+      status: 'admin',
+      role: 'admin',
+      scope: 'all',
+      clientId: 'ALL',
+      clientName: 'Todos',
+      effectiveOwnerId: user.uid,
+    };
+  }
+
+  const grantsPath = 'accessGrants';
+  let matchingGrants: AccessGrant[] = [];
+  try {
+    const q = query(
+      collection(db, 'accessGrants'),
+      where('emailLower', '==', emailLower),
+      limit(10)
+    );
+    const snap = await getDocs(q);
+    matchingGrants = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId || ''),
+        emailLower: String(data.emailLower || ''),
+        displayName: String(data.displayName || ''),
+        role: (data.role as AccessRole) || 'viewer',
+        scope: (data.scope as AccessScope) || 'client',
+        clientId: String(data.clientId || ''),
+        clientName: String(data.clientName || ''),
+        authMode: (data.authMode as AccessAuthMode) || 'any',
+        active: Boolean(data.active),
+        notes: data.notes ?? '',
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, grantsPath);
+  }
+
+  if (matchingGrants.length === 0) {
+    return {
+      status: 'unauthorized',
+      role: 'viewer',
+      scope: 'client',
+      clientId: '',
+      clientName: '',
+      effectiveOwnerId: '',
+    };
+  }
+
+  const activeGrant = matchingGrants.find((g) => g.active);
+  if (!activeGrant) {
+    return {
+      status: 'paused',
+      role: 'viewer',
+      scope: 'client',
+      clientId: '',
+      clientName: '',
+      effectiveOwnerId: '',
+    };
+  }
+
+  // Sync /memberships/{uid} verbatim with active Grant so Firestore rules evaluate O(1)
+  const memPath = `memberships/${user.uid}`;
+  try {
+    const memRef = doc(db, 'memberships', user.uid);
+    const memSnap = await getDoc(memRef);
+    const baseFields = {
+      userId: user.uid,
+      grantId: activeGrant.id,
+      ownerId: activeGrant.ownerId,
+      emailLower: activeGrant.emailLower,
+      role: activeGrant.role,
+      scope: activeGrant.scope,
+      clientId: activeGrant.clientId,
+      active: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (!memSnap.exists()) {
+      await setDoc(memRef, {
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(memRef, baseFields);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, memPath);
+  }
+
+  return {
+    status: 'authorized',
+    role: activeGrant.role,
+    scope: activeGrant.scope,
+    clientId: activeGrant.clientId,
+    clientName: activeGrant.clientName,
+    effectiveOwnerId: activeGrant.ownerId,
+    grantId: activeGrant.id,
+  };
+}
+
+export async function fetchWorkspaceData(
+  access: WorkspaceSessionAccess
+): Promise<CloudWorkspaceData> {
+  if (access.status !== 'admin' && access.status !== 'authorized') {
+    return { clients: [], farms: [], flocks: [] };
+  }
+
+  const ownerUid = access.effectiveOwnerId;
+  const isClientRestricted = access.scope === 'client' && Boolean(access.clientId);
+
   let clients: ClientRecord[] = [];
   let farms: FarmRecord[] = [];
   let flocks: Flock[] = [];
 
   try {
-    const q = query(collection(db, 'clients'), where('ownerId', '==', uid), limit(100));
-    const snap = await getDocs(q);
-    clients = snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          ownerId: String(data.ownerId || uid),
-          name: String(data.name || ''),
-          contactName: data.contactName ?? '',
-          city: data.city ?? '',
-          notes: data.notes ?? '',
-          createdAt: toIsoString(data.createdAt),
-          updatedAt: toIsoString(data.updatedAt),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    if (isClientRestricted) {
+      const snap = await getDoc(doc(db, 'clients', access.clientId));
+      if (snap.exists()) {
+        const data = snap.data();
+        clients = [
+          {
+            id: snap.id,
+            ownerId: String(data.ownerId || ownerUid),
+            name: String(data.name || ''),
+            contactName: data.contactName ?? '',
+            city: data.city ?? '',
+            notes: data.notes ?? '',
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          },
+        ];
+      }
+    } else {
+      const q = query(collection(db, 'clients'), where('ownerId', '==', ownerUid), limit(100));
+      const snap = await getDocs(q);
+      clients = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || ownerUid),
+            name: String(data.name || ''),
+            contactName: data.contactName ?? '',
+            city: data.city ?? '',
+            notes: data.notes ?? '',
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    }
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'clients');
+    handleFirestoreError(err, isClientRestricted ? OperationType.GET : OperationType.LIST, 'clients');
   }
 
   try {
-    const q = query(collection(db, 'farms'), where('ownerId', '==', uid), limit(200));
+    const q = isClientRestricted
+      ? query(collection(db, 'farms'), where('clientId', '==', access.clientId), limit(200))
+      : query(collection(db, 'farms'), where('ownerId', '==', ownerUid), limit(200));
     const snap = await getDocs(q);
     farms = snap.docs
       .map((d) => {
         const data = d.data();
         return {
           id: d.id,
-          ownerId: String(data.ownerId || uid),
+          ownerId: String(data.ownerId || ownerUid),
           clientId: String(data.clientId || ''),
           name: String(data.name || ''),
           location: data.location ?? '',
@@ -124,14 +282,16 @@ export async function fetchWorkspaceData(uid: string): Promise<CloudWorkspaceDat
   }
 
   try {
-    const q = query(collection(db, 'flocks'), where('ownerId', '==', uid), limit(200));
+    const q = isClientRestricted
+      ? query(collection(db, 'flocks'), where('clientId', '==', access.clientId), limit(200))
+      : query(collection(db, 'flocks'), where('ownerId', '==', ownerUid), limit(200));
     const snap = await getDocs(q);
     flocks = snap.docs
       .map((d) => {
         const data = d.data();
         return {
           id: d.id,
-          ownerId: String(data.ownerId || uid),
+          ownerId: String(data.ownerId || ownerUid),
           clientId: String(data.clientId || ''),
           farmId: String(data.farmId || ''),
           company: String(data.company || ''),
@@ -486,30 +646,32 @@ export async function migrateLocalFlocksToCloud(
   uid: string,
   localFlocks: Flock[]
 ): Promise<{ clientId: string; farmId: string; flockIds: string[] }> {
-  // Group by company name so we create each client once
   const clientMap = new Map<string, ClientRecord>();
   const farmMap = new Map<string, FarmRecord>();
   const flockIds: string[] = [];
 
   for (const lf of localFlocks) {
-    const companyKey = (lf.company || 'AVICOLA GLEZ GLEZ').trim().toUpperCase();
+    const companyName = (lf.company || 'AVICOLA GLEZ GLEZ').trim();
+    const companyKey = companyName.toUpperCase();
     let client = clientMap.get(companyKey);
     if (!client) {
       client = await createCloudClient(uid, {
-        name: lf.company || 'AVICOLA GLEZ GLEZ',
-        notes: 'Cliente migrado desde los datos locales.',
+        name: companyName,
+        city: companyKey.includes('SAN MIGUEL') ? 'Lagos de Moreno, Jal.' : 'Tepatitlán, Jal.',
+        notes: 'Cliente cargado desde datos base / demo.',
       });
       clientMap.set(companyKey, client);
     }
 
-    const farmKey = `${client.id}::PRINCIPAL`;
+    const farmLabel = (lf.farmName || 'Granja Principal').trim();
+    const farmKey = `${client.id}::${farmLabel.toUpperCase()}`;
     let farm = farmMap.get(farmKey);
     if (!farm) {
       farm = await createCloudFarm(uid, {
         clientId: client.id,
-        name: lf.farmName || 'Granja Principal',
+        name: farmLabel,
         capacity: lf.housedLayers,
-        notes: 'Granja creada al sincronizar datos base.',
+        notes: 'Granja creada al sincronizar lotes.',
       });
       farmMap.set(farmKey, farm);
     }
@@ -532,4 +694,153 @@ export async function migrateLocalFlocksToCloud(
   const firstClient = Array.from(clientMap.values())[0];
   const firstFarm = Array.from(farmMap.values())[0];
   return { clientId: firstClient.id, farmId: firstFarm.id, flockIds };
+}
+
+// --- Access Control Management (/accessGrants) ---
+export async function fetchAccessGrants(ownerId: string): Promise<AccessGrant[]> {
+  try {
+    const q = query(collection(db, 'accessGrants'), where('ownerId', '==', ownerId), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId || ownerId),
+          emailLower: String(data.emailLower || ''),
+          displayName: String(data.displayName || ''),
+          role: (data.role as AccessRole) || 'editor',
+          scope: (data.scope as AccessScope) || 'client',
+          clientId: String(data.clientId || 'ALL'),
+          clientName: String(data.clientName || 'Todos'),
+          authMode: (data.authMode as AccessAuthMode) || 'any',
+          active: Boolean(data.active),
+          notes: data.notes ?? '',
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      })
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'es'));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'accessGrants');
+  }
+}
+
+export async function upsertAccessGrant(
+  ownerId: string,
+  input: {
+    id?: string;
+    email: string;
+    displayName: string;
+    role: AccessRole;
+    scope: AccessScope;
+    clientId: string;
+    clientName: string;
+    authMode: AccessAuthMode;
+    active: boolean;
+    notes?: string;
+  },
+  existingGrants: AccessGrant[] = []
+): Promise<AccessGrant> {
+  const emailLower = clampStr(input.email.toLowerCase(), 160);
+  const existing =
+    (input.id ? existingGrants.find((g) => g.id === input.id) : undefined) ??
+    existingGrants.find((g) => g.emailLower === emailLower);
+
+  const normalizedClientId = input.scope === 'all' ? 'ALL' : input.clientId;
+  const normalizedClientName =
+    input.scope === 'all' ? 'Todos' : clampStr(input.clientName, 100) || 'Cliente';
+
+  if (existing) {
+    const path = `accessGrants/${existing.id}`;
+    try {
+      await updateDoc(doc(db, 'accessGrants', existing.id), {
+        emailLower,
+        displayName: clampStr(input.displayName, 100) || emailLower.split('@')[0],
+        role: input.role,
+        scope: input.scope,
+        clientId: normalizedClientId,
+        clientName: normalizedClientName,
+        authMode: input.authMode,
+        active: input.active,
+        notes: clampStr(input.notes, 300),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...existing,
+        emailLower,
+        displayName: clampStr(input.displayName, 100) || emailLower.split('@')[0],
+        role: input.role,
+        scope: input.scope,
+        clientId: normalizedClientId,
+        clientName: normalizedClientName,
+        authMode: input.authMode,
+        active: input.active,
+        notes: clampStr(input.notes, 300),
+        updatedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  }
+
+  const id = makeDocId('grant');
+  const path = `accessGrants/${id}`;
+  const payload = {
+    ownerId,
+    emailLower,
+    displayName: clampStr(input.displayName, 100) || emailLower.split('@')[0],
+    role: input.role,
+    scope: input.scope,
+    clientId: normalizedClientId,
+    clientName: normalizedClientName,
+    authMode: input.authMode,
+    active: input.active,
+    notes: clampStr(input.notes, 300),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'accessGrants', id), payload);
+    const now = new Date().toISOString();
+    return {
+      id,
+      ownerId,
+      emailLower: payload.emailLower,
+      displayName: payload.displayName,
+      role: payload.role,
+      scope: payload.scope,
+      clientId: payload.clientId,
+      clientName: payload.clientName,
+      authMode: payload.authMode,
+      active: payload.active,
+      notes: payload.notes,
+      createdAt: now,
+      updatedAt: now,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleAccessGrantActive(grantId: string, active: boolean): Promise<void> {
+  const path = `accessGrants/${grantId}`;
+  try {
+    await updateDoc(doc(db, 'accessGrants', grantId), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAccessGrant(grantId: string): Promise<void> {
+  const path = `accessGrants/${grantId}`;
+  try {
+    await deleteDoc(doc(db, 'accessGrants', grantId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }

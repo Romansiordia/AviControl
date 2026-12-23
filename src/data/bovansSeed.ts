@@ -1,4 +1,6 @@
 import { Flock, LineageType, WeeklyRecord } from '../types/farm';
+import { getDefaultFeedPhase, round } from '../utils/calculations';
+import { computeWeekStartIso } from '../utils/dates';
 
 type SeedTuple = [
   ageWeek: number,
@@ -106,10 +108,34 @@ const LOTE_1_TUPLES: SeedTuple[] = [
   [106, null, 0.1, null, null, null, null, null, null, null],
 ];
 
-function tupleToRecord(t: SeedTuple): WeeklyRecord {
+const LOTE_1_NOTES: Record<number, string> = {
+  25: 'Ajuste de ventilación por incremento térmico.',
+  34: 'Cambio de lote de maíz en fórmula; baja temporal de consumo.',
+  46: 'Cambio a dieta Fase 2.',
+  68: 'Refuerzo vitamínico y calcio en agua por incremento de bajas.',
+};
+
+function tupleToRecord(t: SeedTuple, flockStartDate: string, enrichDemo = false): WeeklyRecord {
+  const wk = t[0];
+  const hasAnyActual = t[1] !== null || t[3] !== null || t[5] !== null || t[7] !== null;
+  const isoDate = computeWeekStartIso(flockStartDate, wk);
+
+  // Add realistic periodic body weights & shell quality samples on recorded weeks for demo clarity
+  const bodyWeightActual =
+    enrichDemo && t[9] !== null && hasAnyActual && (wk === 18 || wk % 4 === 0)
+      ? Math.round(t[9] + (wk >= 45 ? -15 : 10))
+      : null;
+
+  const crackedPct =
+    enrichDemo && t[3] !== null && wk >= 24 ? round(0.35 + Math.max(0, wk - 24) * 0.018, 2) : null;
+  const fragilePct =
+    enrichDemo && t[3] !== null && wk >= 24 ? round(0.20 + Math.max(0, wk - 30) * 0.012, 2) : null;
+  const dirtyPct =
+    enrichDemo && t[3] !== null && wk >= 24 ? round(0.45 + (wk % 3 === 0 ? 0.15 : 0), 2) : null;
+
   return {
-    ageWeek: t[0],
-    dateLabel: String(t[0]),
+    ageWeek: wk,
+    dateLabel: isoDate || String(wk),
     mortalityActual: t[1],
     mortalityStd: t[2],
     productionActual: t[3],
@@ -118,51 +144,212 @@ function tupleToRecord(t: SeedTuple): WeeklyRecord {
     eggWeightStd: t[6],
     feedIntakeActual: t[7],
     feedIntakeStd: t[8],
-    bodyWeightActual: null,
+    bodyWeightActual,
     bodyWeightStd: t[9],
-    crackedPct: null,
-    fragilePct: null,
-    dirtyPct: null,
-    feedPhase: '',
-    notes: '',
+    crackedPct,
+    fragilePct,
+    dirtyPct,
+    feedPhase: hasAnyActual ? getDefaultFeedPhase(wk) : '',
+    notes: enrichDemo ? (LOTE_1_NOTES[wk] ?? '') : '',
   };
 }
 
 export function createSeedFlock(): Flock {
   const now = new Date().toISOString();
+  // 2025-09-29 puts Week 81 right at 2026-12-14 (current date)
+  const startDate = '2025-09-29';
   return {
     id: 'lote-1-bovans',
     company: 'AVICOLA GLEZ GLEZ',
+    farmName: 'Granja La Loma',
     name: 'LOTE - 1',
     lineage: 'BOVANS',
     housedLayers: 30000,
-    startDate: '2025-05-05',
-    notes: 'Datos base importados de la hoja de control semanal en Excel (semanas 18 a 106).',
+    startDate,
+    notes: 'Datos base de Lote 1 (semanas 18–81) con fechas calendario reales y fases de alimentación.',
+    status: 'active',
     createdAt: now,
     updatedAt: now,
-    records: LOTE_1_TUPLES.map(tupleToRecord),
+    records: LOTE_1_TUPLES.map((t) => tupleToRecord(t, startDate, true)),
   };
 }
 
-export function buildStandardRecordsForLineage(lineage: LineageType): WeeklyRecord[] {
-  // Base Bovans curve adjusted lightly if user selects another brown-egg commercial line
+function buildDemoFlock2(): Flock {
+  const now = new Date().toISOString();
+  // Started June 15, 2026 -> currently around week 44 (mid-December 2026)
+  const startDate = '2026-06-15';
+  const records = LOTE_1_TUPLES.map((t) => {
+    const wk = t[0];
+    const prodStd = t[4] !== null ? round(Math.min(97.5, t[4] + 0.4), 1) : null;
+    const eggStd = t[6];
+    const feedStd = t[8] !== null ? Math.round(t[8] - 1) : null;
+    const isRecorded = wk <= 44;
+
+    const prodAct =
+      isRecorded && prodStd !== null
+        ? round(Math.max(1, prodStd + (wk <= 21 ? -2.0 : wk >= 38 ? 0.8 : -0.4)), 1)
+        : null;
+    const mortAct =
+      isRecorded ? round(0.035 + ((wk * 7) % 5) * 0.009, 3) : null;
+    const eggAct =
+      isRecorded && eggStd !== null && wk >= 19
+        ? round(eggStd + (wk >= 30 ? 0.4 : -0.3), 1)
+        : null;
+    const feedAct =
+      isRecorded && feedStd !== null
+        ? Math.round(feedStd + (wk % 3 === 0 ? 1 : -1))
+        : null;
+
+    return {
+      ageWeek: wk,
+      dateLabel: computeWeekStartIso(startDate, wk) || String(wk),
+      mortalityActual: mortAct,
+      mortalityStd: t[2],
+      productionActual: prodAct,
+      productionStd: prodStd,
+      eggWeightActual: eggAct,
+      eggWeightStd: eggStd,
+      feedIntakeActual: feedAct,
+      feedIntakeStd: feedStd,
+      bodyWeightActual:
+        isRecorded && t[9] !== null && (wk === 18 || wk % 4 === 0) ? t[9] + 15 : null,
+      bodyWeightStd: t[9],
+      crackedPct: isRecorded && wk >= 23 ? round(0.28 + (wk - 23) * 0.01, 2) : null,
+      fragilePct: isRecorded && wk >= 23 ? round(0.16 + (wk - 23) * 0.008, 2) : null,
+      dirtyPct: isRecorded && wk >= 23 ? 0.35 : null,
+      feedPhase: isRecorded ? getDefaultFeedPhase(wk) : '',
+      notes:
+        wk === 26
+          ? 'Pico temprano alcanzado sin incidencias.'
+          : wk === 40
+          ? 'Uniformidad corporal en 91%.'
+          : '',
+    };
+  });
+
+  return {
+    id: 'lote-2-hyline',
+    company: 'AVICOLA GLEZ GLEZ',
+    farmName: 'Granja El Mirador',
+    name: 'LOTE - 2 (Pico)',
+    lineage: 'HY-LINE BROWN',
+    housedLayers: 24500,
+    startDate,
+    notes: 'Lote joven en pico de postura, excelente conversión alimenticia y baja mortalidad.',
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+    records,
+  };
+}
+
+function buildDemoFlock3(): Flock {
+  const now = new Date().toISOString();
+  // Started Feb 2, 2026 -> currently around week 63
+  const startDate = '2026-02-02';
+  const records = LOTE_1_TUPLES.map((t) => {
+    const wk = t[0];
+    const prodStd = t[4] !== null ? round(Math.min(97, t[4] + 0.2), 1) : null;
+    const eggStd = t[6] !== null ? round(t[6] + 0.3, 1) : null;
+    const feedStd = t[8] !== null ? Math.round(t[8] + 1) : null;
+    const isRecorded = wk <= 63;
+
+    // Simulate a realistic summer dip around weeks 38-41 and recovery afterward
+    const summerStress = wk >= 38 && wk <= 41;
+    const prodAct =
+      isRecorded && prodStd !== null
+        ? round(
+            Math.max(1, prodStd + (summerStress ? -5.8 : wk >= 46 ? -1.1 : -0.6)),
+            1
+          )
+        : null;
+    const mortAct = isRecorded
+      ? round(summerStress ? 0.132 : 0.055 + ((wk * 3) % 4) * 0.01, 3)
+      : null;
+    const eggAct =
+      isRecorded && eggStd !== null && wk >= 19
+        ? round(eggStd + (summerStress ? -2.2 : 0.2), 1)
+        : null;
+    const feedAct = isRecorded && feedStd !== null
+      ? Math.round(feedStd + (summerStress ? -14 : 0))
+      : null;
+
+    return {
+      ageWeek: wk,
+      dateLabel: computeWeekStartIso(startDate, wk) || String(wk),
+      mortalityActual: mortAct,
+      mortalityStd: t[2],
+      productionActual: prodAct,
+      productionStd: prodStd,
+      eggWeightActual: eggAct,
+      eggWeightStd: eggStd,
+      feedIntakeActual: feedAct,
+      feedIntakeStd: feedStd,
+      bodyWeightActual:
+        isRecorded && t[9] !== null && (wk === 18 || wk % 4 === 0)
+          ? t[9] + (summerStress ? -40 : 5)
+          : null,
+      bodyWeightStd: t[9],
+      crackedPct: isRecorded && wk >= 24 ? round(0.42 + (wk - 24) * 0.015, 2) : null,
+      fragilePct: isRecorded && wk >= 24 ? round(0.24 + (wk - 24) * 0.012, 2) : null,
+      dirtyPct: isRecorded && wk >= 24 ? 0.48 : null,
+      feedPhase: isRecorded ? getDefaultFeedPhase(wk) : '',
+      notes:
+        wk === 39
+          ? 'Ola de calor intensa; baja de consumo y postura.'
+          : wk === 42
+          ? 'Ajuste de densidad energética y electrolitos; recuperación.'
+          : '',
+    };
+  });
+
+  return {
+    id: 'lote-sm3-lohmann',
+    company: 'Granjas San Miguel',
+    farmName: 'Caseta Poniente 3',
+    name: 'LOTE - SM3',
+    lineage: 'LOHMANN BROWN',
+    housedLayers: 18000,
+    startDate,
+    notes: 'Demo de segundo cliente para comparar resultados entre empresas y granjas.',
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+    records,
+  };
+}
+
+export function createDemoFlocks(): Flock[] {
+  return [createSeedFlock(), buildDemoFlock2(), buildDemoFlock3()];
+}
+
+export function buildStandardRecordsForLineage(
+  lineage: LineageType,
+  startDate?: string
+): WeeklyRecord[] {
   const prodShift = lineage === 'HY-LINE BROWN' ? 0.4 : lineage === 'LOHMANN BROWN' ? 0.2 : 0;
   const eggShift = lineage === 'LOHMANN BROWN' ? 0.3 : lineage === 'ISA BROWN' ? -0.2 : 0;
   const feedShift = lineage === 'HY-LINE BROWN' ? -1 : lineage === 'LOHMANN BROWN' ? 1 : 0;
 
   return LOTE_1_TUPLES.map((t) => {
     const isBlankCustom = lineage === 'PERSONALIZADA';
+    const isoDate = computeWeekStartIso(startDate, t[0]);
     return {
       ageWeek: t[0],
-      dateLabel: String(t[0]),
+      dateLabel: isoDate || String(t[0]),
       mortalityActual: null,
       mortalityStd: isBlankCustom ? 0.1 : t[2],
       productionActual: null,
-      productionStd: isBlankCustom || t[4] === null ? null : Math.min(98, Math.round((t[4] + prodShift) * 10) / 10),
+      productionStd:
+        isBlankCustom || t[4] === null
+          ? null
+          : Math.min(98, Math.round((t[4] + prodShift) * 10) / 10),
       eggWeightActual: null,
-      eggWeightStd: isBlankCustom || t[6] === null ? null : Math.round((t[6] + eggShift) * 10) / 10,
+      eggWeightStd:
+        isBlankCustom || t[6] === null ? null : Math.round((t[6] + eggShift) * 10) / 10,
       feedIntakeActual: null,
-      feedIntakeStd: isBlankCustom || t[8] === null ? null : Math.round(t[8] + feedShift),
+      feedIntakeStd:
+        isBlankCustom || t[8] === null ? null : Math.round(t[8] + feedShift),
       bodyWeightActual: null,
       bodyWeightStd: isBlankCustom ? null : t[9],
       crackedPct: null,

@@ -1,35 +1,56 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BarChart3,
   Building2,
+  CheckCircle2,
   Cloud,
   Download,
   Egg,
+  FileSpreadsheet,
   Layers,
   LogIn,
   LogOut,
+  MailCheck,
   Menu,
   Plus,
   Printer,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Table2,
   X,
 } from 'lucide-react';
-import { auth, googleProvider } from './firebase';
 import {
+  ADMIN_EMAIL,
+  auth,
+  clearSheetsAccessToken,
+  getSheetsAccessToken,
+  refreshCurrentUser,
+  resendVerificationEmail,
+  signInWithGoogleSheets,
+  signOutGoogle,
+} from './firebase';
+import {
+  AccessAuthMode,
+  AccessGrant,
+  AccessRole,
+  AccessScope,
   AppView,
   ClientRecord,
   FarmRecord,
   FarmStoreState,
   Flock,
   WeeklyRecord,
+  WorkspaceSessionAccess,
 } from './types/farm';
 import { computeFlockRecords, formatInt } from './utils/calculations';
+import { createDemoFlocks } from './data/bovansSeed';
 import {
   exportFlockToCsv,
   loadFarmState,
-  resetToSeedState,
+  resetToDemoState,
   saveFarmState,
 } from './utils/csv';
 import {
@@ -37,26 +58,42 @@ import {
   createCloudClient,
   createCloudFarm,
   createCloudFlockWithWeeks,
+  deleteAccessGrant,
   deleteCloudClient,
   deleteCloudFarm,
   deleteCloudFlock,
   ensureUserProfile,
+  fetchAccessGrants,
   fetchFlockWeeks,
   fetchWorkspaceData,
   migrateLocalFlocksToCloud,
+  resolveUserAccessSession,
   saveCloudWeek,
+  toggleAccessGrantActive,
   updateCloudClient,
   updateCloudFarm,
   updateCloudFlockMeta,
+  upsertAccessGrant,
 } from './services/firestoreService';
+import {
+  FlockSheetLink,
+  SheetsAuthExpiredError,
+  formatSyncTimestamp,
+  loadFlockSheetLinks,
+  saveFlockSheetLink,
+  writeFlockRecordsToSheet,
+} from './services/googleSheetsService';
 import { DashboardView } from './components/DashboardView';
 import { RegistryView } from './components/RegistryView';
 import { StandardsView } from './components/StandardsView';
 import { FlocksView } from './components/FlocksView';
 import { ClientsView } from './components/ClientsView';
+import { AccessControlView } from './components/AccessControlView';
+import { AuthModal } from './components/AuthModal';
 import { WeeklyEntryModal } from './components/WeeklyEntryModal';
+import { GoogleSheetsModal } from './components/GoogleSheetsModal';
 
-const NAV_ITEMS: { id: AppView; label: string; icon: typeof BarChart3 }[] = [
+const BASE_NAV_ITEMS: { id: AppView; label: string; icon: typeof BarChart3 }[] = [
   { id: 'dashboard', label: 'Tablero', icon: BarChart3 },
   { id: 'registry', label: 'Registro', icon: Table2 },
   { id: 'standards', label: 'Estándares', icon: SlidersHorizontal },
@@ -74,6 +111,23 @@ export default function App() {
   // Firebase Auth & Cloud state
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [workspaceAccess, setWorkspaceAccess] = useState<WorkspaceSessionAccess | null>(null);
+  const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
+  const [isLoadingGrants, setIsLoadingGrants] = useState(false);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [sheetsToken, setSheetsToken] = useState<string | null>(() => getSheetsAccessToken());
+  const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [sheetLinks, setSheetLinks] = useState<Record<string, FlockSheetLink>>(() =>
+    loadFlockSheetLinks()
+  );
+  const [pendingSheetsSync, setPendingSheetsSync] = useState<Record<string, boolean>>({});
+  const [quickSyncPrompt, setQuickSyncPrompt] = useState<{
+    flockId: string;
+    weekLabel: string;
+  } | null>(null);
+  const [quickSyncError, setQuickSyncError] = useState<string | null>(null);
+  const [isQuickSyncing, setIsQuickSyncing] = useState(false);
   const [cloudClients, setCloudClients] = useState<ClientRecord[]>([]);
   const [cloudFarms, setCloudFarms] = useState<FarmRecord[]>([]);
   const [cloudFlocks, setCloudFlocks] = useState<Flock[]>([]);
@@ -95,8 +149,20 @@ export default function App() {
   const loadCloudData = useCallback(async (currentUser: User) => {
     setIsLoadingCloud(true);
     try {
+      const access = await resolveUserAccessSession(currentUser);
+      setWorkspaceAccess(access);
+
+      if (access.status !== 'admin' && access.status !== 'authorized') {
+        setCloudClients([]);
+        setCloudFarms([]);
+        setCloudFlocks([]);
+        setCloudActiveFlockId('');
+        setAccessGrants([]);
+        return;
+      }
+
       await ensureUserProfile(currentUser);
-      const data = await fetchWorkspaceData(currentUser.uid);
+      const data = await fetchWorkspaceData(access);
       setCloudClients(data.clients);
       setCloudFarms(data.farms);
       setCloudFlocks(data.flocks);
@@ -107,6 +173,18 @@ export default function App() {
         );
       } else {
         setCloudActiveFlockId('');
+      }
+
+      if (access.status === 'admin') {
+        setIsLoadingGrants(true);
+        try {
+          const grants = await fetchAccessGrants(currentUser.uid);
+          setAccessGrants(grants);
+        } finally {
+          setIsLoadingGrants(false);
+        }
+      } else {
+        setAccessGrants([]);
       }
     } catch {
       setToast('No se pudo cargar la base de datos. Revisa tu conexión o permisos.');
@@ -120,25 +198,58 @@ export default function App() {
       setUser(fbUser);
       setAuthReady(true);
       if (fbUser) {
+        setSheetsToken(getSheetsAccessToken());
         void loadCloudData(fbUser);
       } else {
+        setSheetsToken(null);
+        setWorkspaceAccess(null);
+        setAccessGrants([]);
         setCloudClients([]);
         setCloudFarms([]);
         setCloudFlocks([]);
         setCloudActiveFlockId('');
         setWeeksLoadedFor({});
+        setActiveView((prev) => (prev === 'access' ? 'dashboard' : prev));
       }
     });
     return unsub;
   }, [loadCloudData]);
 
-  // Lazy-load weekly records for the active cloud flock
+  const isAdminUser = workspaceAccess?.status === 'admin';
+  const isAuthorizedCloudUser =
+    workspaceAccess?.status === 'admin' || workspaceAccess?.status === 'authorized';
+  const isRestrictedGate = Boolean(
+    user &&
+      workspaceAccess &&
+      workspaceAccess.status !== 'admin' &&
+      workspaceAccess.status !== 'authorized'
+  );
+  const canEditWorkspace = !user || (isAuthorizedCloudUser && workspaceAccess?.role !== 'viewer');
+  const effectiveOwnerId = workspaceAccess?.effectiveOwnerId || user?.uid || '';
+
+  const navItems = useMemo(
+    () =>
+      isAdminUser
+        ? [...BASE_NAV_ITEMS, { id: 'access' as AppView, label: 'Accesos y usuarios', icon: ShieldCheck }]
+        : BASE_NAV_ITEMS,
+    [isAdminUser]
+  );
+
+  // Lazy-load weekly records for the active cloud flock using workspace owner's UID
   useEffect(() => {
-    if (!user || !cloudActiveFlockId || weeksLoadedFor[cloudActiveFlockId]) return;
+    if (
+      !user ||
+      !isAuthorizedCloudUser ||
+      !effectiveOwnerId ||
+      !cloudActiveFlockId ||
+      weeksLoadedFor[cloudActiveFlockId]
+    ) {
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
-        const weeks = await fetchFlockWeeks(user.uid, cloudActiveFlockId);
+        const weeks = await fetchFlockWeeks(effectiveOwnerId, cloudActiveFlockId);
         if (cancelled) return;
         setCloudFlocks((prev) =>
           prev.map((f) => (f.id === cloudActiveFlockId ? { ...f, records: weeks } : f))
@@ -151,9 +262,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [user, cloudActiveFlockId, weeksLoadedFor]);
+  }, [user, isAuthorizedCloudUser, effectiveOwnerId, cloudActiveFlockId, weeksLoadedFor]);
 
-  const isCloudMode = Boolean(user && cloudFlocks.length > 0);
+  const isCloudMode = Boolean(user && isAuthorizedCloudUser && cloudFlocks.length > 0);
   const currentFlocks = isCloudMode ? cloudFlocks : localStore.flocks;
   const activeFlockId = isCloudMode ? cloudActiveFlockId : localStore.activeFlockId;
 
@@ -172,26 +283,61 @@ export default function App() {
     return firstEmpty ? firstEmpty.ageWeek : 18;
   }, [computedRecords]);
 
-  const handleSignIn = async () => {
+  const handleGoogleSignIn = async (): Promise<boolean> => {
     try {
-      await signInWithPopup(auth, googleProvider);
-      setToast('Sesión iniciada con Google.');
+      const res = await signInWithGoogleSheets();
+      setUser(res.user);
+      setSheetsToken(res.accessToken);
+      setToast(
+        res.accessToken
+          ? 'Sesión iniciada con Google y Google Sheets.'
+          : 'Sesión iniciada con Google.'
+      );
+      return Boolean(res.accessToken);
     } catch {
       setToast('No se completó el inicio de sesión.');
+      return false;
     }
   };
 
   const handleSignOut = async () => {
     try {
-      await signOut(auth);
+      await signOutGoogle();
+      setSheetsToken(null);
+      setWorkspaceAccess(null);
       setToast('Sesión cerrada. Modo local activo.');
     } catch {
       setToast('No se pudo cerrar la sesión.');
     }
   };
 
+  const handleCheckEmailAccess = async () => {
+    setVerificationBusy(true);
+    try {
+      const refreshed = await refreshCurrentUser();
+      if (refreshed) {
+        setUser(refreshed);
+        await loadCloudData(refreshed);
+      }
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerificationBusy(true);
+    try {
+      await resendVerificationEmail();
+      setToast('Enlace de verificación reenviado a tu correo.');
+    } catch {
+      setToast('No se pudo reenviar el correo. Intenta en un minuto.');
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
   const handleMigrateLocalToCloud = async () => {
-    if (!user || isMigrating) return;
+    if (!user || !isAdminUser || isMigrating) return;
     setIsMigrating(true);
     try {
       await migrateLocalFlocksToCloud(user.uid, localStore.flocks);
@@ -199,6 +345,20 @@ export default function App() {
       setToast('Datos locales subidos a Firestore correctamente.');
     } catch {
       setToast('Error al subir datos locales a la nube.');
+    } finally {
+      setIsMigrating(false);
+    }
+  };
+
+  const handleLoadCloudDemo = async () => {
+    if (!user || !isAdminUser || isMigrating) return;
+    setIsMigrating(true);
+    try {
+      await migrateLocalFlocksToCloud(user.uid, createDemoFlocks());
+      await loadCloudData(user);
+      setToast('Demo multi-cliente cargado en Firestore.');
+    } catch {
+      setToast('Error al cargar el demo en Firestore.');
     } finally {
       setIsMigrating(false);
     }
@@ -213,7 +373,8 @@ export default function App() {
   };
 
   const handleUpdateRecord = (updatedRecord: WeeklyRecord) => {
-    if (isCloudMode && user) {
+    if (!canEditWorkspace) return;
+    if (isCloudMode && user && effectiveOwnerId) {
       setCloudFlocks((prev) =>
         prev.map((flock) => {
           if (flock.id !== activeFlock.id) return flock;
@@ -224,7 +385,7 @@ export default function App() {
           return { ...flock, updatedAt: new Date().toISOString(), records: nextRecords };
         })
       );
-      void saveCloudWeek(user.uid, activeFlock.id, updatedRecord)
+      void saveCloudWeek(effectiveOwnerId, activeFlock.id, updatedRecord)
         .then(() => setToast(`Semana ${updatedRecord.ageWeek} guardada en la nube.`))
         .catch(() => setToast('Error al guardar en Firestore.'));
     } else {
@@ -241,10 +402,24 @@ export default function App() {
       }));
       setToast(`Semana ${updatedRecord.ageWeek} guardada localmente.`);
     }
+
+    if (sheetLinks[activeFlock.id]) {
+      setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: true }));
+      setQuickSyncError(null);
+      setQuickSyncPrompt({
+        flockId: activeFlock.id,
+        weekLabel: `Semana ${updatedRecord.ageWeek}`,
+      });
+    }
   };
 
-  const handleBulkReplaceRecords = (records: WeeklyRecord[], summary: string) => {
-    if (isCloudMode && user) {
+  const handleBulkReplaceRecords = (
+    records: WeeklyRecord[],
+    summary: string,
+    fromGoogleSheets = false
+  ) => {
+    if (!canEditWorkspace) return;
+    if (isCloudMode && user && effectiveOwnerId) {
       setCloudFlocks((prev) =>
         prev.map((flock) =>
           flock.id === activeFlock.id
@@ -252,7 +427,7 @@ export default function App() {
             : flock
         )
       );
-      void batchSaveCloudWeeks(user.uid, activeFlock.id, records)
+      void batchSaveCloudWeeks(effectiveOwnerId, activeFlock.id, records)
         .then(() => setToast(`${summary} (Firestore)`))
         .catch(() => setToast('Error al importar semanas en Firestore.'));
     } else {
@@ -266,11 +441,79 @@ export default function App() {
       }));
       setToast(summary);
     }
+
+    if (sheetLinks[activeFlock.id]) {
+      if (fromGoogleSheets) {
+        setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: false }));
+      } else {
+        setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: true }));
+        setQuickSyncError(null);
+        setQuickSyncPrompt({
+          flockId: activeFlock.id,
+          weekLabel: 'Registros importados',
+        });
+      }
+    }
+  };
+
+  const handleQuickConfirmSyncToSheet = async () => {
+    if (!quickSyncPrompt || isQuickSyncing) return;
+    const link = sheetLinks[quickSyncPrompt.flockId];
+    const targetFlock = currentFlocks.find((f) => f.id === quickSyncPrompt.flockId);
+    if (!link || !targetFlock) {
+      setQuickSyncPrompt(null);
+      return;
+    }
+
+    let token = sheetsToken ?? getSheetsAccessToken();
+    if (!token) {
+      const ok = await handleGoogleSignIn();
+      token = getSheetsAccessToken();
+      if (!ok || !token) return;
+    }
+
+    setIsQuickSyncing(true);
+    setQuickSyncError(null);
+    try {
+      const targetComputed = computeFlockRecords(targetFlock.records);
+      const res = await writeFlockRecordsToSheet(
+        token,
+        link.spreadsheetId,
+        link.sheetTitle,
+        targetFlock,
+        targetComputed
+      );
+      setSheetLinks(
+        saveFlockSheetLink(targetFlock.id, {
+          ...link,
+          lastSyncedAt: res.syncedAt,
+        })
+      );
+      setPendingSheetsSync((prev) => ({ ...prev, [targetFlock.id]: false }));
+      setQuickSyncError(null);
+      setQuickSyncPrompt(null);
+      setToast(`Ya guardado en Google Sheets (${link.sheetTitle}).`);
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) {
+        clearSheetsAccessToken();
+        setSheetsToken(null);
+        setQuickSyncError(err.message);
+      } else {
+        setQuickSyncError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo actualizar la hoja de Google Sheets.'
+        );
+      }
+    } finally {
+      setIsQuickSyncing(false);
+    }
   };
 
   const handleCreateFlock = async (newFlock: Flock) => {
-    if (user && newFlock.clientId && newFlock.farmId) {
-      const created = await createCloudFlockWithWeeks(user.uid, {
+    if (!canEditWorkspace) return;
+    if (user && effectiveOwnerId && newFlock.clientId && newFlock.farmId) {
+      const created = await createCloudFlockWithWeeks(effectiveOwnerId, {
         clientId: newFlock.clientId,
         farmId: newFlock.farmId,
         company: newFlock.company,
@@ -306,6 +549,7 @@ export default function App() {
       'company' | 'farmName' | 'name' | 'lineage' | 'housedLayers' | 'startDate' | 'notes'
     >
   ) => {
+    if (!canEditWorkspace) return;
     if (isCloudMode && user) {
       await updateCloudFlockMeta(id, {
         company: updates.company,
@@ -335,8 +579,9 @@ export default function App() {
   };
 
   const handleDeleteFlock = async (id: string) => {
-    if (isCloudMode && user) {
-      await deleteCloudFlock(user.uid, id);
+    if (!canEditWorkspace) return;
+    if (isCloudMode && user && effectiveOwnerId) {
+      await deleteCloudFlock(effectiveOwnerId, id);
       setCloudFlocks((prev) => {
         const remaining = prev.filter((f) => f.id !== id);
         if (cloudActiveFlockId === id) {
@@ -361,10 +606,10 @@ export default function App() {
   };
 
   const handleResetSeed = () => {
-    const fresh = resetToSeedState();
+    const fresh = resetToDemoState();
     setLocalStore(fresh);
     setActiveView('dashboard');
-    setToast('Datos base restaurados.');
+    setToast('Demo multi-lote cargado con fechas reales.');
   };
 
   // Client & Farm CRUD handlers (Firestore)
@@ -374,22 +619,38 @@ export default function App() {
     city?: string;
     notes?: string;
   }) => {
-    if (!user) return;
+    if (!user || !isAdminUser) return;
     const created = await createCloudClient(user.uid, input);
     setCloudClients((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'es')));
     setToast(`Cliente ${created.name} creado.`);
+  };
+
+  const handleEnsureClientExists = async (clientName: string): Promise<ClientRecord> => {
+    const existing = cloudClients.find(
+      (c) => c.name.trim().toUpperCase() === clientName.trim().toUpperCase()
+    );
+    if (existing) return existing;
+    if (!user) throw new Error('Sesión requerida.');
+    const created = await createCloudClient(user.uid, {
+      name: clientName.trim(),
+      notes: 'Cliente creado al importar accesos.',
+    });
+    setCloudClients((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'es')));
+    return created;
   };
 
   const handleUpdateClient = async (
     id: string,
     input: { name: string; contactName?: string; city?: string; notes?: string }
   ) => {
+    if (!isAdminUser) return;
     await updateCloudClient(id, input);
     setCloudClients((prev) => prev.map((c) => (c.id === id ? { ...c, ...input } : c)));
     setToast('Cliente actualizado.');
   };
 
   const handleDeleteClient = async (id: string) => {
+    if (!isAdminUser) return;
     await deleteCloudClient(id);
     setCloudClients((prev) => prev.filter((c) => c.id !== id));
     setToast('Cliente eliminado.');
@@ -402,8 +663,8 @@ export default function App() {
     capacity?: number | null;
     notes?: string;
   }) => {
-    if (!user) return;
-    const created = await createCloudFarm(user.uid, input);
+    if (!user || !canEditWorkspace || !effectiveOwnerId) return;
+    const created = await createCloudFarm(effectiveOwnerId, input);
     setCloudFarms((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'es')));
     setToast(`Granja ${created.name} creada.`);
   };
@@ -412,18 +673,59 @@ export default function App() {
     id: string,
     input: { name: string; location?: string; capacity?: number | null; notes?: string }
   ) => {
+    if (!canEditWorkspace) return;
     await updateCloudFarm(id, input);
     setCloudFarms((prev) => prev.map((fm) => (fm.id === id ? { ...fm, ...input } : fm)));
     setToast('Granja actualizada.');
   };
 
   const handleDeleteFarm = async (id: string) => {
+    if (!canEditWorkspace) return;
     await deleteCloudFarm(id);
     setCloudFarms((prev) => prev.filter((fm) => fm.id !== id));
     setToast('Granja eliminada.');
   };
 
-  const currentNavLabel = NAV_ITEMS.find((n) => n.id === activeView)?.label ?? 'Tablero';
+  // Access Grants CRUD (Admin only)
+  const handleUpsertAccessGrant = async (input: {
+    id?: string;
+    email: string;
+    displayName: string;
+    role: AccessRole;
+    scope: AccessScope;
+    clientId: string;
+    clientName: string;
+    authMode: AccessAuthMode;
+    active: boolean;
+    notes?: string;
+  }) => {
+    if (!user || !isAdminUser) return;
+    const saved = await upsertAccessGrant(user.uid, input, accessGrants);
+    setAccessGrants((prev) => {
+      const exists = prev.some((g) => g.id === saved.id);
+      const next = exists ? prev.map((g) => (g.id === saved.id ? saved : g)) : [...prev, saved];
+      return next.sort((a, b) => a.displayName.localeCompare(b.displayName, 'es'));
+    });
+    setToast(`Acceso guardado para ${saved.displayName}.`);
+  };
+
+  const handleToggleAccessGrant = async (grantId: string, nextActive: boolean) => {
+    if (!isAdminUser) return;
+    await toggleAccessGrantActive(grantId, nextActive);
+    setAccessGrants((prev) =>
+      prev.map((g) => (g.id === grantId ? { ...g, active: nextActive } : g))
+    );
+    setToast(nextActive ? 'Acceso reactivado.' : 'Acceso pausado al instante.');
+  };
+
+  const handleDeleteAccessGrant = async (grantId: string) => {
+    if (!isAdminUser) return;
+    await deleteAccessGrant(grantId);
+    setAccessGrants((prev) => prev.filter((g) => g.id !== grantId));
+    setToast('Acceso eliminado.');
+  };
+
+  const currentNavLabel = navItems.find((n) => n.id === activeView)?.label ?? 'Tablero';
 
   return (
     <div className="min-h-screen flex bg-[#F6F7F5] text-[#14211D]">
@@ -438,50 +740,53 @@ export default function App() {
           </span>
         </div>
 
-        <div className="px-4 pt-5 pb-3">
-          <label
-            htmlFor="sidebar-flock-switch"
-            className="block text-[11px] font-medium text-[#76847E] mb-1.5 px-1"
-          >
-            Lote activo ({isCloudMode ? 'Nube' : 'Local'})
-          </label>
-          <select
-            id="sidebar-flock-switch"
-            value={activeFlock.id}
-            onChange={(e) => handleSelectFlock(e.target.value)}
-            className="w-full px-3 py-2 text-xs font-medium bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg text-[#14211D] focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30 cursor-pointer"
-          >
-            {currentFlocks.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name} · {f.company}
-              </option>
-            ))}
-          </select>
-          <p className="text-[11px] text-[#76847E] mt-1.5 px-1 font-mono tabular-nums">
-            {formatInt(activeFlock.housedLayers)} aves · {activeFlock.lineage}
-          </p>
-        </div>
+        {!isRestrictedGate && (
+          <div className="px-4 pt-5 pb-3">
+            <label
+              htmlFor="sidebar-flock-switch"
+              className="block text-[11px] font-medium text-[#76847E] mb-1.5 px-1"
+            >
+              Lote activo ({isCloudMode ? 'Nube' : 'Local'})
+            </label>
+            <select
+              id="sidebar-flock-switch"
+              value={activeFlock.id}
+              onChange={(e) => handleSelectFlock(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-medium bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg text-[#14211D] focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30 cursor-pointer"
+            >
+              {currentFlocks.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name} · {f.company}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[#76847E] mt-1.5 px-1 font-mono tabular-nums">
+              {formatInt(activeFlock.housedLayers)} aves · {activeFlock.lineage}
+            </p>
+          </div>
+        )}
 
         <nav className="flex-1 px-3 py-2 space-y-0.5" aria-label="Navegación principal">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveView(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                  isActive
-                    ? 'bg-[#EAF3EE] text-[#1F6F4A]'
-                    : 'text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                {item.label}
-              </button>
-            );
-          })}
+          {!isRestrictedGate &&
+            navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveView(item.id)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'bg-[#EAF3EE] text-[#1F6F4A]'
+                      : 'text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {item.label}
+                </button>
+              );
+            })}
         </nav>
 
         {/* Account & Database Sync Panel */}
@@ -490,11 +795,26 @@ export default function App() {
             <div className="px-2.5 py-2 bg-[#F6F7F5] rounded-lg space-y-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#1F6F4A]">
                 <Cloud className="w-3.5 h-3.5 shrink-0" />
-                <span>Conectado a Firestore</span>
+                <span>
+                  {isAdminUser
+                    ? 'Administrador'
+                    : workspaceAccess?.status === 'authorized'
+                    ? workspaceAccess.role === 'viewer'
+                      ? 'Modo consulta'
+                      : 'Edición autorizada'
+                    : 'Sesión iniciada'}
+                </span>
               </div>
               <p className="text-xs font-medium text-[#14211D] truncate">
                 {user.displayName || user.email}
               </p>
+              {workspaceAccess?.status === 'authorized' && (
+                <p className="text-[11px] text-[#51605A] truncate">
+                  {workspaceAccess.scope === 'all'
+                    ? 'Todos los clientes'
+                    : workspaceAccess.clientName}
+                </p>
+              )}
               <button
                 type="button"
                 onClick={handleSignOut}
@@ -507,32 +827,53 @@ export default function App() {
           ) : (
             <button
               type="button"
-              onClick={handleSignIn}
+              onClick={() => setAuthModalOpen(true)}
               className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] hover:bg-[#DCECE3] rounded-lg transition-colors cursor-pointer"
             >
               <LogIn className="w-3.5 h-3.5 shrink-0" />
-              Conectar con Google
+              Iniciar sesión
             </button>
           )}
 
-          <div className="pt-1 space-y-0.5">
-            <button
-              type="button"
-              onClick={() => exportFlockToCsv(activeFlock)}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] rounded-lg transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              Exportar a Excel (CSV)
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] rounded-lg transition-colors cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5 shrink-0" />
-              Imprimir reporte
-            </button>
-          </div>
+          {!isRestrictedGate && (
+            <div className="pt-1 space-y-0.5">
+              <button
+                type="button"
+                onClick={() => setSheetsModalOpen(true)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  sheetLinks[activeFlock.id] && pendingSheetsSync[activeFlock.id]
+                    ? 'text-[#C46A1C] bg-[#FEF7ED] hover:bg-[#FCECD9]'
+                    : 'text-[#1F6F4A] bg-[#EAF3EE]/70 hover:bg-[#EAF3EE]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                  Google Sheets
+                </span>
+                {sheetLinks[activeFlock.id] && (
+                  <span className="text-[10px] font-medium">
+                    {pendingSheetsSync[activeFlock.id] ? 'Pendiente' : 'Guardado'}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => exportFlockToCsv(activeFlock)}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] rounded-lg transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                Exportar a Excel (CSV)
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] rounded-lg transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                Imprimir reporte
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -564,45 +905,48 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="px-4 pt-4 pb-2">
-              <select
-                value={activeFlock.id}
-                onChange={(e) => {
-                  handleSelectFlock(e.target.value);
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full px-3 py-2 text-xs font-medium bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg text-[#14211D]"
-              >
-                {currentFlocks.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name} · {f.company}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!isRestrictedGate && (
+              <div className="px-4 pt-4 pb-2">
+                <select
+                  value={activeFlock.id}
+                  onChange={(e) => {
+                    handleSelectFlock(e.target.value);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg text-[#14211D]"
+                >
+                  {currentFlocks.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name} · {f.company}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <nav className="flex-1 px-3 py-2 space-y-0.5">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveView(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#EAF3EE] text-[#1F6F4A]'
-                        : 'text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5]'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    {item.label}
-                  </button>
-                );
-              })}
+              {!isRestrictedGate &&
+                navItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeView === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveView(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#EAF3EE] text-[#1F6F4A]'
+                          : 'text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {item.label}
+                    </button>
+                  );
+                })}
             </nav>
             <div className="p-4 border-t border-[#ECEFE9] space-y-2">
               {user ? (
@@ -621,26 +965,41 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    void handleSignIn();
+                    setAuthModalOpen(true);
                     setMobileMenuOpen(false);
                   }}
                   className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] rounded-lg cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  Conectar con Google
+                  Iniciar sesión
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  exportFlockToCsv(activeFlock);
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#51605A] hover:bg-[#F6F7F5] rounded-lg cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Exportar CSV
-              </button>
+              {!isRestrictedGate && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetsModalOpen(true);
+                      setMobileMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] rounded-lg cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Google Sheets
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportFlockToCsv(activeFlock);
+                      setMobileMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#51605A] hover:bg-[#F6F7F5] rounded-lg cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Exportar CSV
+                  </button>
+                </>
+              )}
             </div>
           </aside>
         </div>
@@ -660,9 +1019,9 @@ export default function App() {
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 truncate">
               <span className="text-[#76847E] hidden sm:inline truncate">
-                {activeFlock.company}
+                {isRestrictedGate ? 'Control de acceso' : activeFlock.company}
               </span>
-              {activeFlock.farmName && (
+              {!isRestrictedGate && activeFlock.farmName && (
                 <>
                   <span className="text-[#C5CCC3] hidden md:inline">/</span>
                   <span className="text-[#76847E] hidden md:inline truncate">
@@ -672,120 +1031,418 @@ export default function App() {
               )}
               <span className="text-[#C5CCC3] hidden sm:inline">/</span>
               <span className="font-medium text-[#14211D] whitespace-nowrap">
-                {currentNavLabel}
+                {isRestrictedGate ? 'Verificación' : currentNavLabel}
               </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setEntryModalWeek(nextSuggestedWeek)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Registrar semana
-          </button>
+          {!isRestrictedGate && (
+            <div className="flex items-center gap-2 shrink-0">
+              {sheetLinks[activeFlock.id] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pendingSheetsSync[activeFlock.id]) {
+                      setQuickSyncPrompt({
+                        flockId: activeFlock.id,
+                        weekLabel: 'Cambios recientes',
+                      });
+                    } else {
+                      setSheetsModalOpen(true);
+                    }
+                  }}
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    pendingSheetsSync[activeFlock.id]
+                      ? 'bg-[#FEF7ED] border-[#F3D7B6] text-[#C46A1C] hover:bg-[#FCECD9]'
+                      : 'bg-[#F8FAF7] border-[#DCE8DF] text-[#1F6F4A] hover:bg-[#EAF3EE]'
+                  }`}
+                  title={sheetLinks[activeFlock.id].spreadsheetTitle}
+                >
+                  {pendingSheetsSync[activeFlock.id] ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Cambios pendientes en Sheets</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
+                      <span>
+                        Guardado en Sheets · {formatSyncTimestamp(sheetLinks[activeFlock.id].lastSyncedAt)}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {canEditWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => setEntryModalWeek(nextSuggestedWeek)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Registrar semana
+                </button>
+              )}
+            </div>
+          )}
         </header>
 
         <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          {user && !isLoadingCloud && cloudClients.length === 0 && activeView !== 'clients' && (
-            <div className="mb-5 bg-[#EAF3EE] border border-[#C6DFD0] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
-              <span className="text-[#14211D]">
-                Tu cuenta está conectada a Firestore. Aún no tienes clientes en la nube; puedes subir tus datos locales o crear tu primer cliente.
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveView('clients')}
-                className="font-semibold text-[#1F6F4A] hover:underline whitespace-nowrap cursor-pointer"
-              >
-                Ir a Clientes y granjas
-              </button>
+          {/* Access Gate: Unverified Email */}
+          {user && workspaceAccess?.status === 'unverified' ? (
+            <div className="bg-white border border-[#DFE3DD] rounded-2xl p-8 max-w-lg mx-auto mt-8 space-y-4">
+              <div className="w-11 h-11 rounded-xl bg-[#EAF3EE] text-[#1F6F4A] flex items-center justify-center">
+                <MailCheck className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-semibold text-[#14211D]">
+                  Confirma tu correo para activar tu acceso
+                </h1>
+                <p className="text-xs text-[#51605A] leading-relaxed">
+                  Enviamos un enlace de verificación a{' '}
+                  <strong className="text-[#14211D] font-mono">{user.email}</strong>. Ábrelo desde tu bandeja de entrada o correo no deseado y luego presiona el botón de abajo.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={verificationBusy}
+                  onClick={() => void handleCheckEmailAccess()}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg disabled:opacity-60 cursor-pointer"
+                >
+                  {verificationBusy ? 'Comprobando...' : 'Ya verifiqué mi correo · Entrar'}
+                </button>
+                <button
+                  type="button"
+                  disabled={verificationBusy}
+                  onClick={() => void handleResendVerification()}
+                  className="px-3.5 py-2 text-xs font-medium text-[#14211D] bg-[#F6F7F5] border border-[#DFE3DD] hover:bg-[#ECEFE9] rounded-lg disabled:opacity-60 cursor-pointer"
+                >
+                  Reenviar enlace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="px-3 py-2 text-xs text-[#51605A] hover:text-[#14211D] cursor-pointer"
+                >
+                  Cerrar sesión
+                </button>
+              </div>
             </div>
-          )}
+          ) : user &&
+            (workspaceAccess?.status === 'unauthorized' || workspaceAccess?.status === 'paused') ? (
+            /* Access Gate: Unauthorized or Paused User */
+            <div className="bg-white border border-[#DFE3DD] rounded-2xl p-8 max-w-lg mx-auto mt-8 space-y-4">
+              <div className="w-11 h-11 rounded-xl bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-semibold text-[#14211D]">
+                  {workspaceAccess.status === 'paused'
+                    ? 'Acceso pausado por el administrador'
+                    : 'Correo aún no autorizado'}
+                </h1>
+                <p className="text-xs text-[#51605A] leading-relaxed">
+                  {workspaceAccess.status === 'paused' ? (
+                    <>
+                      Tu acceso con <strong className="font-mono text-[#14211D]">{user.email}</strong> fue pausado temporalmente. Comunícate con el administrador (<strong className="font-mono">{ADMIN_EMAIL}</strong>) para reactivarlo.
+                    </>
+                  ) : (
+                    <>
+                      La cuenta <strong className="font-mono text-[#14211D]">{user.email}</strong> todavía no está dada de alta en AviControl. Solicita al administrador (<strong className="font-mono">{ADMIN_EMAIL}</strong>) que agregue tu correo en la sección <em>Accesos y usuarios</em>.
+                    </>
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={verificationBusy}
+                  onClick={() => void handleCheckEmailAccess()}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg disabled:opacity-60 cursor-pointer"
+                >
+                  {verificationBusy ? 'Verificando...' : 'Volver a comprobar acceso'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="px-3.5 py-2 text-xs font-medium text-[#51605A] bg-[#F6F7F5] border border-[#DFE3DD] hover:text-[#14211D] rounded-lg cursor-pointer"
+                >
+                  Cerrar sesión
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {user &&
+                isAdminUser &&
+                !isLoadingCloud &&
+                cloudClients.length === 0 &&
+                activeView !== 'clients' &&
+                activeView !== 'access' && (
+                  <div className="mb-5 bg-[#EAF3EE] border border-[#C6DFD0] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+                    <span className="text-[#14211D]">
+                      Tu cuenta de administrador está conectada a Firestore. Aún no tienes clientes en la nube; puedes subir tus datos locales o crear tu primer cliente.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('clients')}
+                      className="font-semibold text-[#1F6F4A] hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      Ir a Clientes y granjas
+                    </button>
+                  </div>
+                )}
 
-          {activeView === 'dashboard' && (
-            <DashboardView
-              flock={activeFlock}
-              records={computedRecords}
-              onQuickAddWeek={(week) => setEntryModalWeek(week ?? nextSuggestedWeek)}
-              onSelectWeekForEdit={(week) => setEntryModalWeek(week)}
-            />
-          )}
+              {user &&
+                workspaceAccess?.status === 'authorized' &&
+                !isLoadingCloud &&
+                cloudFlocks.length === 0 &&
+                activeView !== 'flocks' &&
+                activeView !== 'clients' && (
+                  <div className="bg-white border border-[#DFE3DD] rounded-xl p-8 text-center space-y-3 mb-5">
+                    <h2 className="text-base font-semibold text-[#14211D]">
+                      Acceso activo para {workspaceAccess.clientName}
+                    </h2>
+                    <p className="text-xs text-[#51605A] max-w-md mx-auto">
+                      {canEditWorkspace
+                        ? 'Este cliente aún no tiene lotes registrados en la nube. Ve a Lotes o Clientes y granjas para crear el primero.'
+                        : 'Tu cliente aún no tiene lotes registrados en la nube.'}
+                    </p>
+                  </div>
+                )}
 
-          {activeView === 'registry' && (
-            <RegistryView
-              flock={activeFlock}
-              records={computedRecords}
-              onUpdateRecord={handleUpdateRecord}
-              onBulkReplaceRecords={handleBulkReplaceRecords}
-              onOpenEntryModal={(week) => setEntryModalWeek(week)}
-            />
-          )}
+              {!(
+                user &&
+                workspaceAccess?.status === 'authorized' &&
+                !isLoadingCloud &&
+                cloudFlocks.length === 0 &&
+                (activeView === 'dashboard' || activeView === 'registry' || activeView === 'standards')
+              ) && (
+                <>
+                  {activeView === 'dashboard' && (
+                    <DashboardView
+                      flock={activeFlock}
+                      records={computedRecords}
+                      canEdit={canEditWorkspace}
+                      onQuickAddWeek={(week) => setEntryModalWeek(week ?? nextSuggestedWeek)}
+                      onSelectWeekForEdit={(week) => setEntryModalWeek(week)}
+                    />
+                  )}
 
-          {activeView === 'standards' && (
-            <StandardsView
-              flock={activeFlock}
-              records={computedRecords}
-              onUpdateRecord={handleUpdateRecord}
-            />
-          )}
+                  {activeView === 'registry' && (
+                    <RegistryView
+                      flock={activeFlock}
+                      records={computedRecords}
+                      canEdit={canEditWorkspace}
+                      linkedSheetTitle={sheetLinks[activeFlock.id]?.spreadsheetTitle}
+                      hasPendingSheetSync={Boolean(pendingSheetsSync[activeFlock.id])}
+                      onUpdateRecord={handleUpdateRecord}
+                      onBulkReplaceRecords={handleBulkReplaceRecords}
+                      onOpenEntryModal={(week) => setEntryModalWeek(week)}
+                      onOpenGoogleSheets={() => setSheetsModalOpen(true)}
+                    />
+                  )}
 
-          {activeView === 'flocks' && (
-            <FlocksView
-              isCloudMode={Boolean(user)}
-              clients={cloudClients}
-              farms={cloudFarms}
-              flocks={currentFlocks}
-              activeFlockId={activeFlock.id}
-              onSelectFlock={(id) => {
-                handleSelectFlock(id);
-                setActiveView('dashboard');
-              }}
-              onCreateFlock={handleCreateFlock}
-              onUpdateFlockMeta={handleUpdateFlockMeta}
-              onDeleteFlock={handleDeleteFlock}
-              onResetSeed={handleResetSeed}
-              onGoToClients={() => setActiveView('clients')}
-            />
-          )}
+                  {activeView === 'standards' && (
+                    <StandardsView
+                      flock={activeFlock}
+                      records={computedRecords}
+                      canEdit={canEditWorkspace}
+                      onUpdateRecord={handleUpdateRecord}
+                    />
+                  )}
+                </>
+              )}
 
-          {activeView === 'clients' && (
-            <ClientsView
-              isAuthenticated={Boolean(user)}
-              isLoadingCloud={isLoadingCloud}
-              isMigrating={isMigrating}
-              clients={cloudClients}
-              farms={cloudFarms}
-              flocks={cloudFlocks}
-              localFlocksCount={localStore.flocks.length}
-              onSignIn={handleSignIn}
-              onMigrateLocal={handleMigrateLocalToCloud}
-              onCreateClient={handleCreateClient}
-              onUpdateClient={handleUpdateClient}
-              onDeleteClient={handleDeleteClient}
-              onCreateFarm={handleCreateFarm}
-              onUpdateFarm={handleUpdateFarm}
-              onDeleteFarm={handleDeleteFarm}
-              onOpenFlock={(id) => {
-                handleSelectFlock(id);
-                setActiveView('dashboard');
-              }}
-            />
+              {activeView === 'flocks' && (
+                <FlocksView
+                  isCloudMode={Boolean(user && isAuthorizedCloudUser)}
+                  canEdit={canEditWorkspace}
+                  clients={cloudClients}
+                  farms={cloudFarms}
+                  flocks={
+                    user && workspaceAccess?.status === 'authorized'
+                      ? cloudFlocks
+                      : currentFlocks
+                  }
+                  activeFlockId={activeFlock.id}
+                  onSelectFlock={(id) => {
+                    handleSelectFlock(id);
+                    setActiveView('dashboard');
+                  }}
+                  onCreateFlock={handleCreateFlock}
+                  onUpdateFlockMeta={handleUpdateFlockMeta}
+                  onDeleteFlock={handleDeleteFlock}
+                  onResetSeed={handleResetSeed}
+                  onGoToClients={() => setActiveView('clients')}
+                />
+              )}
+
+              {activeView === 'clients' && (
+                <ClientsView
+                  isAuthenticated={Boolean(user && isAuthorizedCloudUser)}
+                  isAdmin={Boolean(isAdminUser)}
+                  canEditFarms={Boolean(canEditWorkspace)}
+                  isLoadingCloud={isLoadingCloud}
+                  isMigrating={isMigrating}
+                  clients={cloudClients}
+                  farms={cloudFarms}
+                  flocks={cloudFlocks}
+                  localFlocksCount={localStore.flocks.length}
+                  onSignIn={() => setAuthModalOpen(true)}
+                  onMigrateLocal={handleMigrateLocalToCloud}
+                  onLoadCloudDemo={handleLoadCloudDemo}
+                  onCreateClient={handleCreateClient}
+                  onUpdateClient={handleUpdateClient}
+                  onDeleteClient={handleDeleteClient}
+                  onCreateFarm={handleCreateFarm}
+                  onUpdateFarm={handleUpdateFarm}
+                  onDeleteFarm={handleDeleteFarm}
+                  onOpenFlock={(id) => {
+                    handleSelectFlock(id);
+                    setActiveView('dashboard');
+                  }}
+                />
+              )}
+
+              {activeView === 'access' && isAdminUser && (
+                <AccessControlView
+                  adminEmail={ADMIN_EMAIL}
+                  grants={accessGrants}
+                  clients={cloudClients}
+                  isLoading={isLoadingGrants}
+                  sheetsToken={sheetsToken}
+                  onConnectGoogleSheets={handleGoogleSignIn}
+                  onTokenExpired={() => {
+                    clearSheetsAccessToken();
+                    setSheetsToken(null);
+                  }}
+                  onUpsertGrant={handleUpsertAccessGrant}
+                  onToggleActive={handleToggleAccessGrant}
+                  onDeleteGrant={handleDeleteAccessGrant}
+                  onEnsureClientExists={handleEnsureClientExists}
+                />
+              )}
+            </>
           )}
         </main>
       </div>
 
+      {/* Multi-method Sign In / Activation Modal */}
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onGoogleSignIn={handleGoogleSignIn}
+        onEmailAuthenticated={() => {
+          setToast('Sesión iniciada correctamente.');
+        }}
+      />
+
       {/* Slide-over Weekly Entry Modal */}
       <WeeklyEntryModal
-        isOpen={entryModalWeek !== null}
+        isOpen={entryModalWeek !== null && canEditWorkspace}
         flock={activeFlock}
         initialWeek={entryModalWeek ?? nextSuggestedWeek}
+        linkedSheet={sheetLinks[activeFlock.id] ?? null}
         onClose={() => setEntryModalWeek(null)}
         onSave={handleUpdateRecord}
       />
 
+      {/* Google Sheets Bi-directional Sync Modal */}
+      <GoogleSheetsModal
+        isOpen={sheetsModalOpen}
+        user={user}
+        accessToken={sheetsToken}
+        canEdit={canEditWorkspace}
+        flock={activeFlock}
+        computedRecords={computedRecords}
+        linkedSheet={sheetLinks[activeFlock.id] ?? null}
+        hasPendingChanges={Boolean(pendingSheetsSync[activeFlock.id])}
+        onClose={() => setSheetsModalOpen(false)}
+        onConnectGoogleSheets={handleGoogleSignIn}
+        onTokenExpired={() => {
+          clearSheetsAccessToken();
+          setSheetsToken(null);
+        }}
+        onUpdateLink={(link) =>
+          setSheetLinks(saveFlockSheetLink(activeFlock.id, link))
+        }
+        onMarkSynced={() =>
+          setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: false }))
+        }
+        onApplyImportedRecords={(records, summary) =>
+          handleBulkReplaceRecords(records, summary, true)
+        }
+      />
+
+      {/* Immediate Post-Save Google Sheets Confirmation Card */}
+      {quickSyncPrompt && sheetLinks[quickSyncPrompt.flockId] && (
+        <div className="fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-md z-50 bg-white border border-[#DFE3DD] rounded-xl p-4 shadow-xl space-y-3 no-print">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#EAF3EE] text-[#1F6F4A] flex items-center justify-center shrink-0">
+              <FileSpreadsheet className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-xs font-semibold text-[#14211D]">
+                {quickSyncPrompt.weekLabel} guardada en AviControl — ¿Guardar en Google Sheets?
+              </h3>
+              <p className="text-[11px] text-[#51605A] mt-1 leading-relaxed">
+                Se actualizará la pestaña{' '}
+                <strong className="text-[#14211D]">
+                  "{sheetLinks[quickSyncPrompt.flockId].sheetTitle}"
+                </strong>{' '}
+                de{' '}
+                <a
+                  href={sheetLinks[quickSyncPrompt.flockId].spreadsheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-[#1F6F4A] underline"
+                >
+                  {sheetLinks[quickSyncPrompt.flockId].spreadsheetTitle}
+                </a>{' '}
+                con los datos actualizados del lote.
+              </p>
+            </div>
+          </div>
+
+          {quickSyncError && (
+            <div className="bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-lg px-3 py-2 text-[11px]">
+              {quickSyncError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setQuickSyncError(null);
+                setQuickSyncPrompt(null);
+              }}
+              disabled={isQuickSyncing}
+              className="px-3 py-1.5 text-xs font-medium text-[#51605A] bg-[#F6F7F5] border border-[#DFE3DD] hover:text-[#14211D] rounded-lg cursor-pointer"
+            >
+              Después
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuickConfirmSyncToSheet()}
+              disabled={isQuickSyncing}
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg disabled:opacity-60 cursor-pointer"
+            >
+              {isQuickSyncing
+                ? 'Guardando en Sheets...'
+                : sheetsToken
+                ? 'Confirmar y guardar en Sheets'
+                : 'Conectar Google y guardar'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Toast Feedback */}
-      {toast && (
+      {toast && !quickSyncPrompt && (
         <div
           role="status"
           className="fixed bottom-5 right-5 z-50 bg-[#14211D] text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-md no-print"

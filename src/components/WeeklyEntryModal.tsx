@@ -1,21 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Calendar,
   ChevronLeft,
   ChevronRight,
   Egg,
+  FileSpreadsheet,
   HeartPulse,
+  RotateCcw,
   Save,
   TrendingUp,
   Wheat,
   X,
 } from 'lucide-react';
 import { Flock, WeeklyRecord } from '../types/farm';
+import { FlockSheetLink } from '../services/googleSheetsService';
 import { computeRecord, formatNumber, getDefaultFeedPhase } from '../utils/calculations';
+import {
+  computeWeekStartIso,
+  formatWeekDateRange,
+  isIsoDate,
+  resolveWeekStartIso,
+} from '../utils/dates';
 
 interface WeeklyEntryModalProps {
   isOpen: boolean;
   flock: Flock;
   initialWeek: number;
+  linkedSheet?: FlockSheetLink | null;
   onClose: () => void;
   onSave: (record: WeeklyRecord) => void;
 }
@@ -35,11 +46,12 @@ export function WeeklyEntryModal({
   isOpen,
   flock,
   initialWeek,
+  linkedSheet,
   onClose,
   onSave,
 }: WeeklyEntryModalProps) {
   const [selectedWeek, setSelectedWeek] = useState(initialWeek);
-  const [dateLabel, setDateLabel] = useState('');
+  const [weekStartIso, setWeekStartIso] = useState('');
   const [mortalityActual, setMortalityActual] = useState('');
   const [productionActual, setProductionActual] = useState('');
   const [eggWeightActual, setEggWeightActual] = useState('');
@@ -61,9 +73,15 @@ export function WeeklyEntryModal({
     [flock.records, selectedWeek]
   );
 
+  const autoStartIso = useMemo(
+    () => computeWeekStartIso(flock.startDate, selectedWeek),
+    [flock.startDate, selectedWeek]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
-    setDateLabel(baseRecord?.dateLabel ?? String(selectedWeek));
+    const resolvedIso = resolveWeekStartIso(baseRecord?.dateLabel, flock.startDate, selectedWeek);
+    setWeekStartIso(resolvedIso);
     setMortalityActual(toInputStr(baseRecord?.mortalityActual));
     setProductionActual(toInputStr(baseRecord?.productionActual));
     setEggWeightActual(toInputStr(baseRecord?.eggWeightActual));
@@ -74,12 +92,17 @@ export function WeeklyEntryModal({
     setDirtyPct(toInputStr(baseRecord?.dirtyPct));
     setFeedPhase(baseRecord?.feedPhase || getDefaultFeedPhase(selectedWeek));
     setNotes(baseRecord?.notes ?? '');
-  }, [isOpen, selectedWeek, baseRecord]);
+  }, [isOpen, selectedWeek, baseRecord, flock.startDate]);
+
+  const formattedRange = useMemo(
+    () => formatWeekDateRange(weekStartIso, `Semana ${selectedWeek}`),
+    [weekStartIso, selectedWeek]
+  );
 
   const draftRecord: WeeklyRecord = useMemo(
     () => ({
       ageWeek: selectedWeek,
-      dateLabel: dateLabel.trim() || String(selectedWeek),
+      dateLabel: isIsoDate(weekStartIso) ? weekStartIso : String(selectedWeek),
       mortalityActual: fromInputStr(mortalityActual),
       mortalityStd: baseRecord?.mortalityStd ?? 0.1,
       productionActual: fromInputStr(productionActual),
@@ -98,7 +121,7 @@ export function WeeklyEntryModal({
     }),
     [
       selectedWeek,
-      dateLabel,
+      weekStartIso,
       mortalityActual,
       productionActual,
       eggWeightActual,
@@ -130,6 +153,8 @@ export function WeeklyEntryModal({
     }
   };
 
+  const isCustomDate = Boolean(autoStartIso && weekStartIso && weekStartIso !== autoStartIso);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-end bg-[#14211D]/40 backdrop-blur-[1px]"
@@ -147,6 +172,7 @@ export function WeeklyEntryModal({
           <div>
             <p className="text-xs text-[#51605A]">
               {flock.name} · Línea {flock.lineage}
+              {weekStartIso && ` · ${formattedRange}`}
             </p>
             <h2 id="weekly-entry-title" className="text-lg font-semibold text-[#14211D]">
               Registro semanal
@@ -187,20 +213,40 @@ export function WeeklyEntryModal({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
-          {/* Date & Feed Phase */}
-          <div className="grid grid-cols-2 gap-4">
+          {/* Date Picker & Feed Phase */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="entry-date" className="block text-xs font-medium text-[#51605A] mb-1">
-                Fecha / Referencia
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="entry-date"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#51605A]"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-[#1F6F4A]" />
+                  Inicio de semana
+                </label>
+                {isCustomDate && (
+                  <button
+                    type="button"
+                    onClick={() => setWeekStartIso(autoStartIso)}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#1F6F4A] hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Automática
+                  </button>
+                )}
+              </div>
               <input
                 id="entry-date"
-                type="text"
-                value={dateLabel}
-                onChange={(e) => setDateLabel(e.target.value)}
-                placeholder="Ej. 02/06 - 08/06"
-                className="w-full px-3 py-2 text-sm bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30 focus:border-[#1F6F4A]"
+                type="date"
+                value={weekStartIso}
+                onChange={(e) => setWeekStartIso(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30 focus:border-[#1F6F4A]"
               />
+              <p className="text-[11px] text-[#76847E] mt-1">
+                {weekStartIso
+                  ? `Periodo: ${formattedRange}`
+                  : 'Define la fecha de inicio en Lotes para calcularla sola.'}
+              </p>
             </div>
             <div>
               <label htmlFor="entry-phase" className="block text-xs font-medium text-[#51605A] mb-1">
@@ -441,6 +487,15 @@ export function WeeklyEntryModal({
               className="w-full px-3 py-2 text-sm bg-white border border-[#DFE3DD] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30 focus:border-[#1F6F4A] resize-none"
             />
           </div>
+
+          {linkedSheet && (
+            <div className="flex items-center gap-2 px-3 py-2 bg-[#F8FAF7] border border-[#DCE8DF] rounded-lg text-[11px] text-[#51605A]">
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#1F6F4A] shrink-0" />
+              <span className="truncate">
+                Hoja vinculada: <strong className="text-[#14211D]">{linkedSheet.spreadsheetTitle}</strong> ({linkedSheet.sheetTitle}) · Al guardar podrás confirmar el envío a Google Sheets.
+              </span>
+            </div>
+          )}
         </form>
 
         {/* Footer Actions */}

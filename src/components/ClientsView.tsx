@@ -15,6 +15,8 @@ import { formatInt } from '../utils/calculations';
 
 interface ClientsViewProps {
   isAuthenticated: boolean;
+  isAdmin?: boolean;
+  canEditFarms?: boolean;
   isLoadingCloud: boolean;
   isMigrating: boolean;
   clients: ClientRecord[];
@@ -23,6 +25,7 @@ interface ClientsViewProps {
   localFlocksCount: number;
   onSignIn: () => void;
   onMigrateLocal: () => void;
+  onLoadCloudDemo: () => void;
   onCreateClient: (input: { name: string; contactName?: string; city?: string; notes?: string }) => Promise<void>;
   onUpdateClient: (id: string, input: { name: string; contactName?: string; city?: string; notes?: string }) => Promise<void>;
   onDeleteClient: (id: string) => Promise<void>;
@@ -34,6 +37,8 @@ interface ClientsViewProps {
 
 export function ClientsView({
   isAuthenticated,
+  isAdmin = true,
+  canEditFarms = true,
   isLoadingCloud,
   isMigrating,
   clients,
@@ -42,6 +47,7 @@ export function ClientsView({
   localFlocksCount,
   onSignIn,
   onMigrateLocal,
+  onLoadCloudDemo,
   onCreateClient,
   onUpdateClient,
   onDeleteClient,
@@ -178,7 +184,7 @@ export function ClientsView({
             Conecta tu cuenta para sincronizar clientes y granjas
           </h2>
           <p className="text-sm text-[#51605A] mt-2 leading-relaxed">
-            La base de datos Firestore ya está enlazada y protegida. Inicia sesión con Google para dar de alta múltiples clientes, granjas y lotes, y consultar o actualizar su producción desde cualquier equipo.
+            La base de datos Firestore ya está enlazada y protegida. Inicia sesión con Google o con tu correo autorizado para consultar o actualizar clientes, granjas y lotes desde cualquier equipo.
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <button
@@ -187,7 +193,7 @@ export function ClientsView({
               className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
-              Iniciar sesión con Google
+              Iniciar sesión
             </button>
           </div>
           <p className="text-xs text-[#76847E] mt-4">
@@ -213,27 +219,38 @@ export function ClientsView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {localFlocksCount > 0 && clients.length === 0 && (
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2">
+            {localFlocksCount > 0 && clients.length === 0 && (
+              <button
+                type="button"
+                onClick={onMigrateLocal}
+                disabled={isMigrating}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] border border-[#C6DFD0] hover:bg-[#DCECE3] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                {isMigrating ? 'Subiendo...' : 'Subir datos locales'}
+              </button>
+            )}
             <button
               type="button"
-              onClick={onMigrateLocal}
+              onClick={onLoadCloudDemo}
               disabled={isMigrating}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] border border-[#C6DFD0] hover:bg-[#DCECE3] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#14211D] bg-white border border-[#DFE3DD] hover:bg-[#F0F2EE] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
             >
-              <CloudUpload className="w-3.5 h-3.5" />
-              {isMigrating ? 'Migrando...' : 'Subir datos locales'}
+              <CloudUpload className="w-3.5 h-3.5 text-[#51605A]" />
+              {isMigrating ? 'Cargando demo...' : 'Cargar demo multi-cliente'}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={openNewClient}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Nuevo cliente
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={openNewClient}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F6F4A] hover:bg-[#185A3B] rounded-lg transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Nuevo cliente
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Create / Edit Client Form */}
@@ -393,31 +410,37 @@ export function ClientsView({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openNewFarm(client.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] hover:bg-[#DCECE3] rounded-md transition-colors cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Agregar granja
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditClient(client)}
-                      className="p-1.5 text-[#51605A] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-md transition-colors cursor-pointer"
-                      aria-label={`Editar ${client.name}`}
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    {clientFarms.length === 0 && confirmDeleteClientId !== client.id && (
+                    {canEditFarms && (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteClientId(client.id)}
-                        className="p-1.5 text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer"
-                        aria-label={`Eliminar ${client.name}`}
+                        onClick={() => openNewFarm(client.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1F6F4A] bg-[#EAF3EE] hover:bg-[#DCECE3] rounded-md transition-colors cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Plus className="w-3.5 h-3.5" />
+                        Agregar granja
                       </button>
+                    )}
+                    {isAdmin && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditClient(client)}
+                          className="p-1.5 text-[#51605A] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-md transition-colors cursor-pointer"
+                          aria-label={`Editar ${client.name}`}
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        {clientFarms.length === 0 && confirmDeleteClientId !== client.id && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteClientId(client.id)}
+                            className="p-1.5 text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer"
+                            aria-label={`Eliminar ${client.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -527,26 +550,28 @@ export function ClientsView({
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditFarm(farm)}
-                                className="p-1.5 text-[#51605A] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-md cursor-pointer"
-                                aria-label={`Editar ${farm.name}`}
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              {farmFlocks.length === 0 && confirmDeleteFarmId !== farm.id && (
+                            {canEditFarms && (
+                              <div className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteFarmId(farm.id)}
-                                  className="p-1.5 text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
-                                  aria-label={`Eliminar ${farm.name}`}
+                                  onClick={() => openEditFarm(farm)}
+                                  className="p-1.5 text-[#51605A] hover:text-[#14211D] hover:bg-[#F0F2EE] rounded-md cursor-pointer"
+                                  aria-label={`Editar ${farm.name}`}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Edit2 className="w-3.5 h-3.5" />
                                 </button>
-                              )}
-                            </div>
+                                {farmFlocks.length === 0 && confirmDeleteFarmId !== farm.id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteFarmId(farm.id)}
+                                    className="p-1.5 text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
+                                    aria-label={`Eliminar ${farm.name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           {confirmDeleteFarmId === farm.id && (
