@@ -41,6 +41,15 @@ service cloud.firestore {
       return val == null || (val is number && val >= minVal && val <= maxVal);
     }
 
+    function isNullableSheetsUrl(val) {
+      return val == null
+        || (
+          val is string
+          && val.size() <= 300
+          && (val == '' || val.matches('^https://docs\\.google\\.com/spreadsheets/.*'))
+        );
+    }
+
     // --- Membership & Live Grant Verification (Instant Revocation) ---
     function membershipPath() {
       return /databases/$(database)/documents/memberships/$(request.auth.uid);
@@ -173,12 +182,19 @@ service cloud.firestore {
 
     function isValidClient(data) {
       return data.keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'contactName', 'city', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'contactName', 'city', 'notes',
+          'sheetSpreadsheetId', 'sheetSpreadsheetTitle', 'sheetSpreadsheetUrl',
+          'createdAt', 'updatedAt'
+        ])
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('contactName' in data) || isNullableString(data.contactName, 100))
         && (!('city' in data) || isNullableString(data.city, 100))
         && (!('notes' in data) || isNullableString(data.notes, 500))
+        && (!('sheetSpreadsheetId' in data) || isNullableString(data.sheetSpreadsheetId, 128))
+        && (!('sheetSpreadsheetTitle' in data) || isNullableString(data.sheetSpreadsheetTitle, 150))
+        && (!('sheetSpreadsheetUrl' in data) || isNullableSheetsUrl(data.sheetSpreadsheetUrl))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -204,7 +220,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'clientId', 'farmId', 'company', 'farmName',
           'name', 'lineage', 'housedLayers', 'startDate', 'notes',
-          'status', 'createdAt', 'updatedAt'
+          'status',
+          'sheetSpreadsheetId', 'sheetSpreadsheetTitle', 'sheetSpreadsheetUrl',
+          'sheetTabTitle', 'sheetLastSyncedAt',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && isValidId(data.clientId)
@@ -217,6 +236,11 @@ service cloud.firestore {
         && (!('startDate' in data) || isNullableString(data.startDate, 20))
         && (!('notes' in data) || isNullableString(data.notes, 500))
         && data.status in ['active', 'archived']
+        && (!('sheetSpreadsheetId' in data) || isNullableString(data.sheetSpreadsheetId, 128))
+        && (!('sheetSpreadsheetTitle' in data) || isNullableString(data.sheetSpreadsheetTitle, 150))
+        && (!('sheetSpreadsheetUrl' in data) || isNullableSheetsUrl(data.sheetSpreadsheetUrl))
+        && (!('sheetTabTitle' in data) || isNullableString(data.sheetTabTitle, 100))
+        && (!('sheetLastSyncedAt' in data) || isNullableString(data.sheetLastSyncedAt, 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -423,7 +447,11 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactName', 'city', 'notes', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'contactName', 'city', 'notes',
+          'sheetSpreadsheetId', 'sheetSpreadsheetTitle', 'sheetSpreadsheetUrl',
+          'updatedAt'
+        ]);
       allow delete: if isVerifiedUser()
         && isValidId(clientId)
         && isWorkspaceAdminForOwner(existing().ownerId);
@@ -511,7 +539,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'company', 'farmName', 'name', 'lineage', 'housedLayers', 'startDate', 'notes', 'status', 'updatedAt'
+          'company', 'farmName', 'name', 'lineage', 'housedLayers', 'startDate', 'notes', 'status',
+          'sheetSpreadsheetId', 'sheetSpreadsheetTitle', 'sheetSpreadsheetUrl',
+          'sheetTabTitle', 'sheetLastSyncedAt',
+          'updatedAt'
         ]);
       allow delete: if isVerifiedUser()
         && isValidId(flockId)

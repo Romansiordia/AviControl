@@ -4,6 +4,10 @@ import {
   Cloud,
   CloudUpload,
   Edit2,
+  ExternalLink,
+  FilePlus2,
+  FileSpreadsheet,
+  Link2,
   LogIn,
   MapPin,
   Plus,
@@ -12,6 +16,14 @@ import {
 } from 'lucide-react';
 import { ClientRecord, FarmRecord, Flock } from '../types/farm';
 import { formatInt } from '../utils/calculations';
+import { getSheetsAccessToken } from '../firebase';
+import {
+  SheetsAuthExpiredError,
+  createClientSpreadsheet,
+  extractSpreadsheetId,
+  fetchSpreadsheetMetadata,
+  normalizeGoogleSheetsUrl,
+} from '../services/googleSheetsService';
 
 interface ClientsViewProps {
   isAuthenticated: boolean;
@@ -23,11 +35,33 @@ interface ClientsViewProps {
   farms: FarmRecord[];
   flocks: Flock[];
   localFlocksCount: number;
+  sheetsToken: string | null;
+  onConnectGoogleSheets: () => Promise<boolean>;
+  onTokenExpired: () => void;
   onSignIn: () => void;
   onMigrateLocal: () => void;
   onLoadCloudDemo: () => void;
-  onCreateClient: (input: { name: string; contactName?: string; city?: string; notes?: string }) => Promise<void>;
-  onUpdateClient: (id: string, input: { name: string; contactName?: string; city?: string; notes?: string }) => Promise<void>;
+  onCreateClient: (input: {
+    name: string;
+    contactName?: string;
+    city?: string;
+    notes?: string;
+    sheetSpreadsheetId?: string;
+    sheetSpreadsheetTitle?: string;
+    sheetSpreadsheetUrl?: string;
+  }) => Promise<void>;
+  onUpdateClient: (
+    id: string,
+    input: {
+      name: string;
+      contactName?: string;
+      city?: string;
+      notes?: string;
+      sheetSpreadsheetId?: string;
+      sheetSpreadsheetTitle?: string;
+      sheetSpreadsheetUrl?: string;
+    }
+  ) => Promise<void>;
   onDeleteClient: (id: string) => Promise<void>;
   onCreateFarm: (input: { clientId: string; name: string; location?: string; capacity?: number | null; notes?: string }) => Promise<void>;
   onUpdateFarm: (id: string, input: { name: string; location?: string; capacity?: number | null; notes?: string }) => Promise<void>;
@@ -45,6 +79,9 @@ export function ClientsView({
   farms,
   flocks,
   localFlocksCount,
+  sheetsToken,
+  onConnectGoogleSheets,
+  onTokenExpired,
   onSignIn,
   onMigrateLocal,
   onLoadCloudDemo,
@@ -62,6 +99,10 @@ export function ClientsView({
   const [contactName, setContactName] = useState('');
   const [city, setCity] = useState('');
   const [clientNotes, setClientNotes] = useState('');
+  const [clientSheetUrl, setClientSheetUrl] = useState('');
+  const [clientSheetTitle, setClientSheetTitle] = useState('');
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheetFormError, setSheetFormError] = useState<string | null>(null);
 
   const [farmFormClientId, setFarmFormClientId] = useState<string | null>(null);
   const [editingFarm, setEditingFarm] = useState<FarmRecord | null>(null);
@@ -80,6 +121,9 @@ export function ClientsView({
     setContactName('');
     setCity('');
     setClientNotes('');
+    setClientSheetUrl('');
+    setClientSheetTitle('');
+    setSheetFormError(null);
     setShowClientForm(true);
   };
 
@@ -89,28 +133,94 @@ export function ClientsView({
     setContactName(c.contactName ?? '');
     setCity(c.city ?? '');
     setClientNotes(c.notes ?? '');
+    setClientSheetUrl(c.sheetSpreadsheetUrl ?? '');
+    setClientSheetTitle(c.sheetSpreadsheetTitle ?? '');
+    setSheetFormError(null);
     setShowClientForm(true);
+  };
+
+  const handleCreateClientSheetInDrive = async () => {
+    setSheetFormError(null);
+    setSheetBusy(true);
+    try {
+      let token = sheetsToken ?? getSheetsAccessToken();
+      if (!token) {
+        const ok = await onConnectGoogleSheets();
+        token = getSheetsAccessToken();
+        if (!ok || !token) {
+          setSheetFormError('Conecta tu cuenta de Google para crear la hoja del cliente.');
+          return;
+        }
+      }
+      const created = await createClientSpreadsheet(token, clientName.trim() || 'Cliente');
+      setClientSheetUrl(created.spreadsheetUrl);
+      setClientSheetTitle(created.spreadsheetTitle);
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) {
+        onTokenExpired();
+        setSheetFormError(err.message);
+      } else {
+        setSheetFormError(
+          err instanceof Error ? err.message : 'No se pudo crear la hoja en Google Sheets.'
+        );
+      }
+    } finally {
+      setSheetBusy(false);
+    }
   };
 
   const submitClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clientName.trim()) return;
+    setSheetFormError(null);
+
+    const trimmedSheet = clientSheetUrl.trim();
+    let sheetSpreadsheetId = '';
+    let sheetSpreadsheetUrl = '';
+    let sheetSpreadsheetTitle = clientSheetTitle.trim();
+
+    if (trimmedSheet) {
+      const parsedId = extractSpreadsheetId(trimmedSheet);
+      if (!parsedId) {
+        setSheetFormError(
+          'El enlace de Google Sheets no es válido. Copia la URL completa (https://docs.google.com/spreadsheets/d/...) o déjalo vacío.'
+        );
+        return;
+      }
+      sheetSpreadsheetId = parsedId;
+      sheetSpreadsheetUrl = normalizeGoogleSheetsUrl(trimmedSheet);
+      const token = sheetsToken ?? getSheetsAccessToken();
+      if (token && (!sheetSpreadsheetTitle || editingClient?.sheetSpreadsheetId !== parsedId)) {
+        try {
+          const meta = await fetchSpreadsheetMetadata(token, parsedId);
+          sheetSpreadsheetTitle = meta.title;
+          sheetSpreadsheetUrl = meta.spreadsheetUrl;
+        } catch (err) {
+          if (err instanceof SheetsAuthExpiredError) {
+            onTokenExpired();
+          }
+        }
+      }
+      if (!sheetSpreadsheetTitle) {
+        sheetSpreadsheetTitle = `Hoja · ${clientName.trim()}`;
+      }
+    }
+
     setSaving(true);
     try {
+      const payload = {
+        name: clientName.trim(),
+        contactName: contactName.trim(),
+        city: city.trim(),
+        notes: clientNotes.trim(),
+        sheetSpreadsheetId,
+        sheetSpreadsheetTitle,
+        sheetSpreadsheetUrl,
+      };
       if (editingClient) {
-        await onUpdateClient(editingClient.id, {
-          name: clientName.trim(),
-          contactName: contactName.trim(),
-          city: city.trim(),
-          notes: clientNotes.trim(),
-        });
+        await onUpdateClient(editingClient.id, payload);
       } else {
-        await onCreateClient({
-          name: clientName.trim(),
-          contactName: contactName.trim(),
-          city: city.trim(),
-          notes: clientNotes.trim(),
-        });
+        await onCreateClient(payload);
       }
       setShowClientForm(false);
       setEditingClient(null);
@@ -313,6 +423,55 @@ export function ClientsView({
               className="w-full px-3 py-2 text-sm bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30"
             />
           </div>
+
+          <div className="bg-[#F8FAF7] border border-[#DCE8DF] rounded-xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label
+                  htmlFor="cli-sheet-url"
+                  className="text-xs font-semibold text-[#14211D] flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#1F6F4A]" />
+                  URL independiente de Google Sheets para este cliente (opcional)
+                </label>
+                <p className="text-[11px] text-[#51605A] mt-0.5">
+                  Todos los lotes de este cliente heredarán esta hoja automáticamente, usando una pestaña distinta para cada lote.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCreateClientSheetInDrive()}
+                disabled={sheetBusy || saving}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1F6F4A] bg-white border border-[#C6DFD0] hover:bg-[#EAF3EE] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                {sheetBusy ? 'Creando hoja...' : 'Crear hoja en mi Drive'}
+              </button>
+            </div>
+            <div className="relative">
+              <Link2 className="w-3.5 h-3.5 text-[#76847E] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                id="cli-sheet-url"
+                type="text"
+                value={clientSheetUrl}
+                onChange={(e) => {
+                  setClientSheetUrl(e.target.value);
+                  setClientSheetTitle('');
+                  setSheetFormError(null);
+                }}
+                placeholder="https://docs.google.com/spreadsheets/d/..."
+                className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-[#DFE3DD] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30"
+              />
+            </div>
+            {clientSheetTitle && clientSheetUrl && (
+              <p className="text-[11px] text-[#1F6F4A]">
+                Documento detectado: <strong>{clientSheetTitle}</strong>
+              </p>
+            )}
+            {sheetFormError && (
+              <p className="text-[11px] text-[#DC2626]">{sheetFormError}</p>
+            )}
+          </div>
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -406,6 +565,20 @@ export function ClientsView({
                           {clientFarms.length} {clientFarms.length === 1 ? 'granja' : 'granjas'} · {clientFlocks.length} {clientFlocks.length === 1 ? 'lote' : 'lotes'}
                         </span>
                       </p>
+                      {client.sheetSpreadsheetUrl && (
+                        <a
+                          href={client.sheetSpreadsheetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1F6F4A] hover:underline mt-1"
+                        >
+                          <FileSpreadsheet className="w-3 h-3 shrink-0" />
+                          <span>
+                            Google Sheet del cliente: {client.sheetSpreadsheetTitle || 'Hoja vinculada'}
+                          </span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      )}
                     </div>
                   </div>
 

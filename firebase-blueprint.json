@@ -61,6 +61,18 @@
           "type": "string",
           "maxLength": 500
         },
+        "sheetSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sheetSpreadsheetTitle": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "sheetSpreadsheetUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -173,6 +185,26 @@
         "status": {
           "type": "string",
           "enum": ["active", "archived"]
+        },
+        "sheetSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sheetSpreadsheetTitle": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "sheetSpreadsheetUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sheetTabTitle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "sheetLastSyncedAt": {
+          "type": "string",
+          "maxLength": 40
         },
         "createdAt": {
           "type": "string",

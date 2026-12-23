@@ -11,6 +11,7 @@
 8. `ownerId`, `createdAt`, `clientId`, `farmId`, and `ageWeek` are strictly immutable after creation. All timestamps equal `request.time`.
 9. All document IDs match `^[a-zA-Z0-9_\-]+$` with length <= 128.
 10. User profiles (`users/{userId}`) isolate PII strictly to `request.auth.uid == userId`.
+11. Optional Google Sheets links stored on `/clients/{clientId}` and `/flocks/{flockId}` (`sheetSpreadsheetUrl`) MUST be empty or match `^https://docs\.google\.com/spreadsheets/.*`, preventing arbitrary URL/script injection.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All MUST return PERMISSION_DENIED)
 1. **Unauthenticated read/list** on `/clients`, `/farms`, `/flocks`, `/accessGrants`, `/memberships`.

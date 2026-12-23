@@ -39,6 +39,12 @@ function clampStr(val: string | undefined, max: number): string {
   return (val ?? '').trim().slice(0, max);
 }
 
+function sanitizeSheetsUrl(raw: string | undefined): string {
+  const trimmed = clampStr(raw, 300);
+  if (!trimmed) return '';
+  return /^https:\/\/docs\.google\.com\/spreadsheets\/.+/.test(trimmed) ? trimmed : '';
+}
+
 function clampNum(val: number | null | undefined, min: number, max: number): number | null {
   if (val === null || val === undefined || !Number.isFinite(val)) return null;
   return Math.max(min, Math.min(max, val));
@@ -228,6 +234,9 @@ export async function fetchWorkspaceData(
             contactName: data.contactName ?? '',
             city: data.city ?? '',
             notes: data.notes ?? '',
+            sheetSpreadsheetId: data.sheetSpreadsheetId ?? '',
+            sheetSpreadsheetTitle: data.sheetSpreadsheetTitle ?? '',
+            sheetSpreadsheetUrl: data.sheetSpreadsheetUrl ?? '',
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           },
@@ -246,6 +255,9 @@ export async function fetchWorkspaceData(
             contactName: data.contactName ?? '',
             city: data.city ?? '',
             notes: data.notes ?? '',
+            sheetSpreadsheetId: data.sheetSpreadsheetId ?? '',
+            sheetSpreadsheetTitle: data.sheetSpreadsheetTitle ?? '',
+            sheetSpreadsheetUrl: data.sheetSpreadsheetUrl ?? '',
             createdAt: toIsoString(data.createdAt),
             updatedAt: toIsoString(data.updatedAt),
           };
@@ -302,6 +314,11 @@ export async function fetchWorkspaceData(
           startDate: data.startDate || undefined,
           notes: data.notes ?? '',
           status: (data.status === 'archived' ? 'archived' : 'active') as 'active' | 'archived',
+          sheetSpreadsheetId: data.sheetSpreadsheetId ?? '',
+          sheetSpreadsheetTitle: data.sheetSpreadsheetTitle ?? '',
+          sheetSpreadsheetUrl: data.sheetSpreadsheetUrl ?? '',
+          sheetTabTitle: data.sheetTabTitle ?? '',
+          sheetLastSyncedAt: data.sheetLastSyncedAt ?? '',
           createdAt: toIsoString(data.createdAt),
           updatedAt: toIsoString(data.updatedAt),
           records: [],
@@ -351,7 +368,15 @@ export async function fetchFlockWeeks(uid: string, flockId: string): Promise<Wee
 
 export async function createCloudClient(
   uid: string,
-  input: { name: string; contactName?: string; city?: string; notes?: string }
+  input: {
+    name: string;
+    contactName?: string;
+    city?: string;
+    notes?: string;
+    sheetSpreadsheetId?: string;
+    sheetSpreadsheetTitle?: string;
+    sheetSpreadsheetUrl?: string;
+  }
 ): Promise<ClientRecord> {
   const id = makeDocId('cli');
   const path = `clients/${id}`;
@@ -361,6 +386,9 @@ export async function createCloudClient(
     contactName: clampStr(input.contactName, 100),
     city: clampStr(input.city, 100),
     notes: clampStr(input.notes, 500),
+    sheetSpreadsheetId: clampStr(input.sheetSpreadsheetId, 128),
+    sheetSpreadsheetTitle: clampStr(input.sheetSpreadsheetTitle, 150),
+    sheetSpreadsheetUrl: sanitizeSheetsUrl(input.sheetSpreadsheetUrl),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -374,6 +402,9 @@ export async function createCloudClient(
       contactName: payload.contactName,
       city: payload.city,
       notes: payload.notes,
+      sheetSpreadsheetId: payload.sheetSpreadsheetId,
+      sheetSpreadsheetTitle: payload.sheetSpreadsheetTitle,
+      sheetSpreadsheetUrl: payload.sheetSpreadsheetUrl,
       createdAt: now,
       updatedAt: now,
     };
@@ -384,7 +415,15 @@ export async function createCloudClient(
 
 export async function updateCloudClient(
   id: string,
-  input: { name: string; contactName?: string; city?: string; notes?: string }
+  input: {
+    name: string;
+    contactName?: string;
+    city?: string;
+    notes?: string;
+    sheetSpreadsheetId?: string;
+    sheetSpreadsheetTitle?: string;
+    sheetSpreadsheetUrl?: string;
+  }
 ): Promise<void> {
   const path = `clients/${id}`;
   try {
@@ -393,6 +432,9 @@ export async function updateCloudClient(
       contactName: clampStr(input.contactName, 100),
       city: clampStr(input.city, 100),
       notes: clampStr(input.notes, 500),
+      sheetSpreadsheetId: clampStr(input.sheetSpreadsheetId, 128),
+      sheetSpreadsheetTitle: clampStr(input.sheetSpreadsheetTitle, 150),
+      sheetSpreadsheetUrl: sanitizeSheetsUrl(input.sheetSpreadsheetUrl),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -613,6 +655,31 @@ export async function updateCloudFlockMeta(
       housedLayers: Math.max(1, Math.min(5000000, Math.round(updates.housedLayers))),
       startDate: clampStr(updates.startDate, 20),
       notes: clampStr(updates.notes, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCloudFlockSheet(
+  id: string,
+  link: {
+    sheetSpreadsheetId: string;
+    sheetSpreadsheetTitle: string;
+    sheetSpreadsheetUrl: string;
+    sheetTabTitle: string;
+    sheetLastSyncedAt?: string;
+  }
+): Promise<void> {
+  const path = `flocks/${id}`;
+  try {
+    await updateDoc(doc(db, 'flocks', id), {
+      sheetSpreadsheetId: clampStr(link.sheetSpreadsheetId, 128),
+      sheetSpreadsheetTitle: clampStr(link.sheetSpreadsheetTitle, 150),
+      sheetSpreadsheetUrl: sanitizeSheetsUrl(link.sheetSpreadsheetUrl),
+      sheetTabTitle: clampStr(link.sheetTabTitle, 100),
+      sheetLastSyncedAt: clampStr(link.sheetLastSyncedAt, 40),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

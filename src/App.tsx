@@ -73,6 +73,7 @@ import {
   updateCloudClient,
   updateCloudFarm,
   updateCloudFlockMeta,
+  updateCloudFlockSheet,
   upsertAccessGrant,
 } from './services/firestoreService';
 import {
@@ -283,6 +284,128 @@ export default function App() {
     return firstEmpty ? firstEmpty.ageWeek : 18;
   }, [computedRecords]);
 
+  // Resolve Google Sheets link per flock:
+  // 1) Custom flock spreadsheet in Firestore, OR
+  // 2) Parent client spreadsheet in Firestore (each flock gets its own tab), OR
+  // 3) LocalStorage fallback when offline/demo
+  const effectiveSheetLinks = useMemo(() => {
+    const map: Record<string, FlockSheetLink> = {};
+    if (!isCloudMode) {
+      return sheetLinks;
+    }
+    const clientById = new Map(cloudClients.map((c) => [c.id, c]));
+    for (const flock of cloudFlocks) {
+      if (flock.sheetSpreadsheetId) {
+        map[flock.id] = {
+          spreadsheetId: flock.sheetSpreadsheetId,
+          spreadsheetTitle: flock.sheetSpreadsheetTitle || 'Hoja de cálculo',
+          spreadsheetUrl:
+            flock.sheetSpreadsheetUrl ||
+            `https://docs.google.com/spreadsheets/d/${flock.sheetSpreadsheetId}/edit`,
+          sheetTitle: flock.sheetTabTitle || 'Registro Semanal',
+          lastSyncedAt: flock.sheetLastSyncedAt || undefined,
+        };
+      } else {
+        const parentClient = flock.clientId ? clientById.get(flock.clientId) : undefined;
+        if (parentClient?.sheetSpreadsheetId) {
+          map[flock.id] = {
+            spreadsheetId: parentClient.sheetSpreadsheetId,
+            spreadsheetTitle: parentClient.sheetSpreadsheetTitle || parentClient.name,
+            spreadsheetUrl:
+              parentClient.sheetSpreadsheetUrl ||
+              `https://docs.google.com/spreadsheets/d/${parentClient.sheetSpreadsheetId}/edit`,
+            sheetTitle: flock.sheetTabTitle || flock.name,
+            lastSyncedAt: flock.sheetLastSyncedAt || undefined,
+          };
+        } else if (sheetLinks[flock.id]) {
+          map[flock.id] = sheetLinks[flock.id];
+        }
+      }
+    }
+    return map;
+  }, [isCloudMode, cloudClients, cloudFlocks, sheetLinks]);
+
+  const activeParentClient = useMemo(
+    () =>
+      isCloudMode && activeFlock.clientId
+        ? cloudClients.find((c) => c.id === activeFlock.clientId) ?? null
+        : null,
+    [isCloudMode, activeFlock.clientId, cloudClients]
+  );
+
+  const activeClientSheet = useMemo(
+    () =>
+      activeParentClient?.sheetSpreadsheetId
+        ? {
+            spreadsheetId: activeParentClient.sheetSpreadsheetId,
+            spreadsheetTitle:
+              activeParentClient.sheetSpreadsheetTitle || activeParentClient.name,
+            spreadsheetUrl:
+              activeParentClient.sheetSpreadsheetUrl ||
+              `https://docs.google.com/spreadsheets/d/${activeParentClient.sheetSpreadsheetId}/edit`,
+          }
+        : null,
+    [activeParentClient]
+  );
+
+  const isActiveSheetInherited = Boolean(
+    isCloudMode &&
+      activeClientSheet &&
+      !activeFlock.sheetSpreadsheetId &&
+      effectiveSheetLinks[activeFlock.id]?.spreadsheetId === activeClientSheet.spreadsheetId
+  );
+
+  const handleUpdateFlockSheetLink = useCallback(
+    (flockId: string, link: FlockSheetLink | null) => {
+      if (isCloudMode && user && canEditWorkspace) {
+        const targetFlock = cloudFlocks.find((f) => f.id === flockId);
+        const parentClient = targetFlock?.clientId
+          ? cloudClients.find((c) => c.id === targetFlock.clientId)
+          : undefined;
+        const inheritsClientSheet = Boolean(
+          link &&
+            parentClient?.sheetSpreadsheetId &&
+            link.spreadsheetId === parentClient.sheetSpreadsheetId
+        );
+
+        const payload = link
+          ? inheritsClientSheet
+            ? {
+                sheetSpreadsheetId: '',
+                sheetSpreadsheetTitle: '',
+                sheetSpreadsheetUrl: '',
+                sheetTabTitle: link.sheetTitle,
+                sheetLastSyncedAt: link.lastSyncedAt ?? '',
+              }
+            : {
+                sheetSpreadsheetId: link.spreadsheetId,
+                sheetSpreadsheetTitle: link.spreadsheetTitle,
+                sheetSpreadsheetUrl: link.spreadsheetUrl,
+                sheetTabTitle: link.sheetTitle,
+                sheetLastSyncedAt: link.lastSyncedAt ?? '',
+              }
+          : {
+              sheetSpreadsheetId: '',
+              sheetSpreadsheetTitle: '',
+              sheetSpreadsheetUrl: '',
+              sheetTabTitle: '',
+              sheetLastSyncedAt: '',
+            };
+
+        setCloudFlocks((prev) =>
+          prev.map((f) => (f.id === flockId ? { ...f, ...payload } : f))
+        );
+        void updateCloudFlockSheet(flockId, payload).catch(() =>
+          setToast('No se pudo guardar el enlace de la hoja en Firestore.')
+        );
+        return;
+      }
+
+      setSheetLinks(saveFlockSheetLink(flockId, link));
+    },
+    [isCloudMode, user, canEditWorkspace, cloudFlocks, cloudClients]
+  );
+
   const handleGoogleSignIn = async (): Promise<boolean> => {
     try {
       const res = await signInWithGoogleSheets();
@@ -403,7 +526,7 @@ export default function App() {
       setToast(`Semana ${updatedRecord.ageWeek} guardada localmente.`);
     }
 
-    if (sheetLinks[activeFlock.id]) {
+    if (effectiveSheetLinks[activeFlock.id]) {
       setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: true }));
       setQuickSyncError(null);
       setQuickSyncPrompt({
@@ -442,7 +565,7 @@ export default function App() {
       setToast(summary);
     }
 
-    if (sheetLinks[activeFlock.id]) {
+    if (effectiveSheetLinks[activeFlock.id]) {
       if (fromGoogleSheets) {
         setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: false }));
       } else {
@@ -458,7 +581,7 @@ export default function App() {
 
   const handleQuickConfirmSyncToSheet = async () => {
     if (!quickSyncPrompt || isQuickSyncing) return;
-    const link = sheetLinks[quickSyncPrompt.flockId];
+    const link = effectiveSheetLinks[quickSyncPrompt.flockId];
     const targetFlock = currentFlocks.find((f) => f.id === quickSyncPrompt.flockId);
     if (!link || !targetFlock) {
       setQuickSyncPrompt(null);
@@ -483,12 +606,10 @@ export default function App() {
         targetFlock,
         targetComputed
       );
-      setSheetLinks(
-        saveFlockSheetLink(targetFlock.id, {
-          ...link,
-          lastSyncedAt: res.syncedAt,
-        })
-      );
+      handleUpdateFlockSheetLink(targetFlock.id, {
+        ...link,
+        lastSyncedAt: res.syncedAt,
+      });
       setPendingSheetsSync((prev) => ({ ...prev, [targetFlock.id]: false }));
       setQuickSyncError(null);
       setQuickSyncPrompt(null);
@@ -618,6 +739,9 @@ export default function App() {
     contactName?: string;
     city?: string;
     notes?: string;
+    sheetSpreadsheetId?: string;
+    sheetSpreadsheetTitle?: string;
+    sheetSpreadsheetUrl?: string;
   }) => {
     if (!user || !isAdminUser) return;
     const created = await createCloudClient(user.uid, input);
@@ -641,7 +765,15 @@ export default function App() {
 
   const handleUpdateClient = async (
     id: string,
-    input: { name: string; contactName?: string; city?: string; notes?: string }
+    input: {
+      name: string;
+      contactName?: string;
+      city?: string;
+      notes?: string;
+      sheetSpreadsheetId?: string;
+      sheetSpreadsheetTitle?: string;
+      sheetSpreadsheetUrl?: string;
+    }
   ) => {
     if (!isAdminUser) return;
     await updateCloudClient(id, input);
@@ -841,7 +973,7 @@ export default function App() {
                 type="button"
                 onClick={() => setSheetsModalOpen(true)}
                 className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                  sheetLinks[activeFlock.id] && pendingSheetsSync[activeFlock.id]
+                  effectiveSheetLinks[activeFlock.id] && pendingSheetsSync[activeFlock.id]
                     ? 'text-[#C46A1C] bg-[#FEF7ED] hover:bg-[#FCECD9]'
                     : 'text-[#1F6F4A] bg-[#EAF3EE]/70 hover:bg-[#EAF3EE]'
                 }`}
@@ -850,7 +982,7 @@ export default function App() {
                   <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
                   Google Sheets
                 </span>
-                {sheetLinks[activeFlock.id] && (
+                {effectiveSheetLinks[activeFlock.id] && (
                   <span className="text-[10px] font-medium">
                     {pendingSheetsSync[activeFlock.id] ? 'Pendiente' : 'Guardado'}
                   </span>
@@ -1038,7 +1170,7 @@ export default function App() {
 
           {!isRestrictedGate && (
             <div className="flex items-center gap-2 shrink-0">
-              {sheetLinks[activeFlock.id] && (
+              {effectiveSheetLinks[activeFlock.id] && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1056,7 +1188,7 @@ export default function App() {
                       ? 'bg-[#FEF7ED] border-[#F3D7B6] text-[#C46A1C] hover:bg-[#FCECD9]'
                       : 'bg-[#F8FAF7] border-[#DCE8DF] text-[#1F6F4A] hover:bg-[#EAF3EE]'
                   }`}
-                  title={sheetLinks[activeFlock.id].spreadsheetTitle}
+                  title={effectiveSheetLinks[activeFlock.id].spreadsheetTitle}
                 >
                   {pendingSheetsSync[activeFlock.id] ? (
                     <>
@@ -1067,7 +1199,7 @@ export default function App() {
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
                       <span>
-                        Guardado en Sheets · {formatSyncTimestamp(sheetLinks[activeFlock.id].lastSyncedAt)}
+                        Guardado en Sheets · {formatSyncTimestamp(effectiveSheetLinks[activeFlock.id].lastSyncedAt)}
                       </span>
                     </>
                   )}
@@ -1236,7 +1368,7 @@ export default function App() {
                       flock={activeFlock}
                       records={computedRecords}
                       canEdit={canEditWorkspace}
-                      linkedSheetTitle={sheetLinks[activeFlock.id]?.spreadsheetTitle}
+                      linkedSheetTitle={effectiveSheetLinks[activeFlock.id]?.spreadsheetTitle}
                       hasPendingSheetSync={Boolean(pendingSheetsSync[activeFlock.id])}
                       onUpdateRecord={handleUpdateRecord}
                       onBulkReplaceRecords={handleBulkReplaceRecords}
@@ -1291,6 +1423,12 @@ export default function App() {
                   farms={cloudFarms}
                   flocks={cloudFlocks}
                   localFlocksCount={localStore.flocks.length}
+                  sheetsToken={sheetsToken}
+                  onConnectGoogleSheets={handleGoogleSignIn}
+                  onTokenExpired={() => {
+                    clearSheetsAccessToken();
+                    setSheetsToken(null);
+                  }}
                   onSignIn={() => setAuthModalOpen(true)}
                   onMigrateLocal={handleMigrateLocalToCloud}
                   onLoadCloudDemo={handleLoadCloudDemo}
@@ -1345,7 +1483,7 @@ export default function App() {
         isOpen={entryModalWeek !== null && canEditWorkspace}
         flock={activeFlock}
         initialWeek={entryModalWeek ?? nextSuggestedWeek}
-        linkedSheet={sheetLinks[activeFlock.id] ?? null}
+        linkedSheet={effectiveSheetLinks[activeFlock.id] ?? null}
         onClose={() => setEntryModalWeek(null)}
         onSave={handleUpdateRecord}
       />
@@ -1358,7 +1496,9 @@ export default function App() {
         canEdit={canEditWorkspace}
         flock={activeFlock}
         computedRecords={computedRecords}
-        linkedSheet={sheetLinks[activeFlock.id] ?? null}
+        linkedSheet={effectiveSheetLinks[activeFlock.id] ?? null}
+        clientSheet={activeClientSheet}
+        isInheritedFromClient={isActiveSheetInherited}
         hasPendingChanges={Boolean(pendingSheetsSync[activeFlock.id])}
         onClose={() => setSheetsModalOpen(false)}
         onConnectGoogleSheets={handleGoogleSignIn}
@@ -1366,9 +1506,7 @@ export default function App() {
           clearSheetsAccessToken();
           setSheetsToken(null);
         }}
-        onUpdateLink={(link) =>
-          setSheetLinks(saveFlockSheetLink(activeFlock.id, link))
-        }
+        onUpdateLink={(link) => handleUpdateFlockSheetLink(activeFlock.id, link)}
         onMarkSynced={() =>
           setPendingSheetsSync((prev) => ({ ...prev, [activeFlock.id]: false }))
         }
@@ -1378,7 +1516,7 @@ export default function App() {
       />
 
       {/* Immediate Post-Save Google Sheets Confirmation Card */}
-      {quickSyncPrompt && sheetLinks[quickSyncPrompt.flockId] && (
+      {quickSyncPrompt && effectiveSheetLinks[quickSyncPrompt.flockId] && (
         <div className="fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-md z-50 bg-white border border-[#DFE3DD] rounded-xl p-4 shadow-xl space-y-3 no-print">
           <div className="flex items-start gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[#EAF3EE] text-[#1F6F4A] flex items-center justify-center shrink-0">
@@ -1391,16 +1529,16 @@ export default function App() {
               <p className="text-[11px] text-[#51605A] mt-1 leading-relaxed">
                 Se actualizará la pestaña{' '}
                 <strong className="text-[#14211D]">
-                  "{sheetLinks[quickSyncPrompt.flockId].sheetTitle}"
+                  "{effectiveSheetLinks[quickSyncPrompt.flockId].sheetTitle}"
                 </strong>{' '}
                 de{' '}
                 <a
-                  href={sheetLinks[quickSyncPrompt.flockId].spreadsheetUrl}
+                  href={effectiveSheetLinks[quickSyncPrompt.flockId].spreadsheetUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-semibold text-[#1F6F4A] underline"
                 >
-                  {sheetLinks[quickSyncPrompt.flockId].spreadsheetTitle}
+                  {effectiveSheetLinks[quickSyncPrompt.flockId].spreadsheetTitle}
                 </a>{' '}
                 con los datos actualizados del lote.
               </p>

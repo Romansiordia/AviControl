@@ -37,6 +37,12 @@ interface GoogleSheetsModalProps {
   flock: Flock;
   computedRecords: ComputedWeeklyRecord[];
   linkedSheet: FlockSheetLink | null;
+  clientSheet?: {
+    spreadsheetId: string;
+    spreadsheetTitle: string;
+    spreadsheetUrl: string;
+  } | null;
+  isInheritedFromClient?: boolean;
   hasPendingChanges?: boolean;
   onClose: () => void;
   onConnectGoogleSheets: () => Promise<boolean>;
@@ -54,6 +60,8 @@ export function GoogleSheetsModal({
   flock,
   computedRecords,
   linkedSheet,
+  clientSheet = null,
+  isInheritedFromClient = false,
   hasPendingChanges = false,
   onClose,
   onConnectGoogleSheets,
@@ -72,6 +80,7 @@ export function GoogleSheetsModal({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [previewImport, setPreviewImport] = useState<ReadSheetResult | null>(null);
   const [confirmWriteOpen, setConfirmWriteOpen] = useState(false);
+  const [showCustomOverride, setShowCustomOverride] = useState(false);
 
   // Sync local state when modal opens or linkedSheet changes
   useEffect(() => {
@@ -80,6 +89,7 @@ export function GoogleSheetsModal({
     setStatusMsg(null);
     setPreviewImport(null);
     setConfirmWriteOpen(false);
+    setShowCustomOverride(false);
     if (linkedSheet) {
       setUrlInput(linkedSheet.spreadsheetUrl);
       setSelectedTab(linkedSheet.sheetTitle);
@@ -99,7 +109,9 @@ export function GoogleSheetsModal({
         const meta = await fetchSpreadsheetMetadata(accessToken, linkedSheet.spreadsheetId);
         if (cancelled) return;
         setTabs(meta.sheets);
+        // When inherited from client, keep the flock's dedicated tab name even if not created yet
         if (
+          !isInheritedFromClient &&
           meta.sheets.length > 0 &&
           !meta.sheets.some((s) => s.title === linkedSheet.sheetTitle)
         ) {
@@ -123,7 +135,7 @@ export function GoogleSheetsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, accessToken, linkedSheet?.spreadsheetId]);
+  }, [isOpen, accessToken, linkedSheet?.spreadsheetId, isInheritedFromClient]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -197,6 +209,7 @@ export function GoogleSheetsModal({
         spreadsheetUrl: meta.spreadsheetUrl,
         sheetTitle: firstTab,
       });
+      setShowCustomOverride(false);
       setStatusMsg(`Hoja "${meta.title}" conectada. Selecciona la pestaña que deseas sincronizar.`);
     } catch (err) {
       handleApiError(err);
@@ -218,6 +231,7 @@ export function GoogleSheetsModal({
       const newLink = await createFlockSpreadsheet(accessToken, flock, computedRecords);
       onUpdateLink(newLink);
       onMarkSynced();
+      setShowCustomOverride(false);
       setUrlInput(newLink.spreadsheetUrl);
       setSelectedTab(newLink.sheetTitle);
       setTabs([
@@ -423,12 +437,14 @@ export function GoogleSheetsModal({
               </div>
 
               {/* Linked Sheet Card OR Connect / Create Options */}
-              {linkedSheet ? (
+              {linkedSheet && !showCustomOverride ? (
                 <div className="border border-[#DFE3DD] rounded-xl p-4 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-[11px] font-medium text-[#1F6F4A]">
-                        Hoja vinculada a {flock.name}
+                        {isInheritedFromClient
+                          ? `Hoja del cliente (${flock.company})`
+                          : `Hoja exclusiva de ${flock.name}`}
                       </p>
                       <h3 className="text-sm font-semibold text-[#14211D] truncate mt-0.5">
                         {linkedSheet.spreadsheetTitle}
@@ -460,19 +476,37 @@ export function GoogleSheetsModal({
                         Abrir hoja
                         <ExternalLink className="w-3.5 h-3.5 text-[#51605A]" />
                       </a>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateLink(null);
-                          setTabs([]);
-                          setPreviewImport(null);
-                          setConfirmWriteOpen(false);
-                        }}
-                        title="Desvincular hoja de este lote"
-                        className="p-1.5 rounded-lg border border-[#DFE3DD] text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
-                      >
-                        <Unlink className="w-3.5 h-3.5" />
-                      </button>
+                      {isInheritedFromClient ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUrlInput('');
+                            setShowCustomOverride(true);
+                          }}
+                          title="Usar una hoja diferente solo para este lote"
+                          className="px-2.5 py-1.5 rounded-lg border border-[#DFE3DD] text-[11px] font-medium text-[#51605A] hover:text-[#14211D] hover:bg-[#F6F7F5] transition-colors cursor-pointer"
+                        >
+                          Cambiar hoja
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateLink(null);
+                            setTabs([]);
+                            setPreviewImport(null);
+                            setConfirmWriteOpen(false);
+                          }}
+                          title={
+                            clientSheet
+                              ? 'Volver a usar la hoja del cliente'
+                              : 'Desvincular hoja de este lote'
+                          }
+                          className="p-1.5 rounded-lg border border-[#DFE3DD] text-[#51605A] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -485,19 +519,21 @@ export function GoogleSheetsModal({
                       id="sheets-tab-select"
                       value={selectedTab}
                       onChange={(e) => handleTabChange(e.target.value)}
-                      disabled={isBusy || tabs.length === 0}
+                      disabled={isBusy}
                       className="bg-[#F6F7F5] border border-[#DFE3DD] rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#14211D] focus:outline-none focus:ring-2 focus:ring-[#1F6F4A]/30"
                     >
-                      {tabs.length > 0 ? (
-                        tabs.map((t) => (
-                          <option key={t.sheetId} value={t.title}>
-                            {t.title}
-                          </option>
-                        ))
-                      ) : (
-                        <option value={selectedTab || ''}>
-                          {selectedTab || 'Cargando pestañas...'}
+                      {selectedTab && !tabs.some((t) => t.title === selectedTab) && (
+                        <option value={selectedTab}>
+                          {selectedTab} (se creará automáticamente)
                         </option>
+                      )}
+                      {tabs.map((t) => (
+                        <option key={t.sheetId} value={t.title}>
+                          {t.title}
+                        </option>
+                      ))}
+                      {!selectedTab && tabs.length === 0 && (
+                        <option value="">Cargando pestañas...</option>
                       )}
                     </select>
                   </div>
@@ -606,6 +642,21 @@ export function GoogleSheetsModal({
               ) : (
                 /* Connect existing or Create new */
                 <div className="space-y-4">
+                  {showCustomOverride && linkedSheet && (
+                    <div className="flex items-center justify-between bg-[#F8FAF7] border border-[#DFE3DD] rounded-xl px-4 py-2.5 text-xs">
+                      <span className="text-[#51605A]">
+                        Configurando hoja exclusiva para <strong>{flock.name}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomOverride(false)}
+                        className="font-medium text-[#1F6F4A] hover:underline cursor-pointer"
+                      >
+                        Volver a hoja del cliente
+                      </button>
+                    </div>
+                  )}
+
                   {/* Option 1: Create new spreadsheet */}
                   <div className="border border-[#DFE3DD] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>

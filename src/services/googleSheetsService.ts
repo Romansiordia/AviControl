@@ -49,6 +49,19 @@ export function extractSpreadsheetId(input: string): string | null {
   return null;
 }
 
+export function normalizeGoogleSheetsUrl(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  const id = extractSpreadsheetId(trimmed);
+  if (!id) return '';
+  return `https://docs.google.com/spreadsheets/d/${id}/edit`;
+}
+
+export function isValidGoogleSheetsUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return trimmed === '' || /^https:\/\/docs\.google\.com\/spreadsheets\/.+/.test(trimmed);
+}
+
 function quoteSheetName(sheetTitle: string): string {
   return `'${sheetTitle.replace(/'/g, "''")}'`;
 }
@@ -500,6 +513,124 @@ export async function createFlockSpreadsheet(
   };
 }
 
+export async function ensureSheetTabExists(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<SpreadsheetMetadata> {
+  const meta = await fetchSpreadsheetMetadata(accessToken, spreadsheetId);
+  const exists = meta.sheets.some((s) => s.title === sheetTitle);
+  if (exists) return meta;
+
+  const added = await sheetsFetch<{
+    replies?: Array<{
+      addSheet?: { properties?: { sheetId?: number; title?: string } };
+    }>;
+  }>(
+    accessToken,
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: sheetTitle.slice(0, 95),
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const newSheetId = added.replies?.[0]?.addSheet?.properties?.sheetId;
+  if (typeof newSheetId === 'number') {
+    await sheetsFetch(
+      accessToken,
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: { sheetId: newSheetId, startRowIndex: 0, endRowIndex: 1 },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.918, green: 0.953, blue: 0.933 },
+                    textFormat: {
+                      bold: true,
+                      foregroundColor: { red: 0.078, green: 0.129, blue: 0.114 },
+                    },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat)',
+              },
+            },
+          ],
+        }),
+      }
+    ).catch(() => undefined);
+  }
+
+  return fetchSpreadsheetMetadata(accessToken, spreadsheetId);
+}
+
+export async function createClientSpreadsheet(
+  accessToken: string,
+  clientName: string
+): Promise<{ spreadsheetId: string; spreadsheetTitle: string; spreadsheetUrl: string }> {
+  const cleanName = clientName.trim() || 'Cliente';
+  const title = `AviControl · ${cleanName}`;
+  const created = await sheetsFetch<{
+    spreadsheetId: string;
+    spreadsheetUrl?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+  }>(accessToken, SHEETS_API_BASE, {
+    method: 'POST',
+    body: JSON.stringify({
+      properties: { title },
+      sheets: [
+        {
+          properties: {
+            title: 'Resumen Cliente',
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+      ],
+    }),
+  });
+
+  const infoRows = [
+    ['Cliente AviControl', cleanName],
+    ['Creado', new Date().toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })],
+    ['Estructura', 'Cada lote sincronizado crea y actualiza su propia pestaña en este archivo.'],
+  ];
+
+  await sheetsFetch(
+    accessToken,
+    `${SHEETS_API_BASE}/${encodeURIComponent(created.spreadsheetId)}/values/${encodeURIComponent(
+      `'Resumen Cliente'!A1`
+    )}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ range: `'Resumen Cliente'!A1`, values: infoRows }),
+    }
+  );
+
+  return {
+    spreadsheetId: created.spreadsheetId,
+    spreadsheetTitle: created.properties?.title || title,
+    spreadsheetUrl:
+      created.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${created.spreadsheetId}/edit`,
+  };
+}
+
 export async function writeFlockRecordsToSheet(
   accessToken: string,
   spreadsheetId: string,
@@ -507,6 +638,7 @@ export async function writeFlockRecordsToSheet(
   flock: Flock,
   computedRecords: ComputedWeeklyRecord[]
 ): Promise<{ updatedRows: number; syncedAt: string }> {
+  await ensureSheetTabExists(accessToken, spreadsheetId, sheetTitle);
   const quoted = quoteSheetName(sheetTitle);
   const clearRange = `${quoted}!A1:Z500`;
   await sheetsFetch(

@@ -40,6 +40,9 @@ export interface ClientRecord {
   contactName?: string;
   city?: string;
   notes?: string;
+  sheetSpreadsheetId?: string;
+  sheetSpreadsheetTitle?: string;
+  sheetSpreadsheetUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -69,6 +72,11 @@ export interface Flock {
   startDate?: string; // ISO date of week 18
   notes?: string;
   status?: 'active' | 'archived';
+  sheetSpreadsheetId?: string;
+  sheetSpreadsheetTitle?: string;
+  sheetSpreadsheetUrl?: string;
+  sheetTabTitle?: string;
+  sheetLastSyncedAt?: string;
   createdAt: string;
   updatedAt: string;
   records: WeeklyRecord[];
